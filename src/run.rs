@@ -442,9 +442,12 @@ fn sandbox_command(spec: &Spec, scratch: &Path, marker: &Path) -> Result<Command
 }
 
 /// The bubblewrap options: every namespace unshared (so no network), the host filesystem
-/// read-only, fresh `/dev`, `/proc` and `/tmp`, and only the scratch directory writable.
-/// PATH entries, the home directory and the working directory that the new `/tmp` would
-/// hide are bound back read-only.
+/// read-only, fresh `/dev`, `/proc` and `/tmp`, the user's runtime directory hidden, every
+/// socket under `/run` replaced by `/dev/null` (the session bus would let a hook start
+/// processes outside the sandbox, the Docker socket would give it root), and only the scratch
+/// directory writable. Sockets elsewhere, for example under the home directory, stay
+/// reachable. PATH entries, the home directory and the working directory that the new
+/// `/tmp` or runtime directory would hide are bound back read-only.
 #[cfg(target_os = "linux")]
 fn bwrap_args(scratch: &Path, cwd: &Path) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = [
@@ -465,7 +468,18 @@ fn bwrap_args(scratch: &Path, cwd: &Path) -> Vec<std::ffi::OsString> {
     .to_vec();
     let mut push = |items: &[&Path]| args.extend(items.iter().map(|p| p.as_os_str().to_owned()));
 
-    let hidden = vec![PathBuf::from("/tmp")];
+    let mut hidden = vec![PathBuf::from("/tmp")];
+    for dir in runtime_dirs() {
+        if !under_any(&dir, &hidden) {
+            push(&[Path::new("--tmpfs"), &dir]);
+            hidden.push(dir);
+        }
+    }
+    let mut skip = hidden.clone();
+    skip.push(PathBuf::from("/run/user"));
+    for socket in run_sockets(&skip) {
+        push(&[Path::new("--ro-bind"), Path::new("/dev/null"), &socket]);
+    }
     let mut keep: Vec<PathBuf> = Vec::new();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -488,6 +502,63 @@ fn bwrap_args(scratch: &Path, cwd: &Path) -> Vec<std::ffi::OsString> {
 #[cfg(target_os = "linux")]
 fn under_any(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|r| path.starts_with(r))
+}
+
+/// The user's runtime directory (`XDG_RUNTIME_DIR`, `/run/user/<uid>`): sockets for the
+/// session bus, keyring, agents and rootless containers. Only paths under `/run` are hidden.
+#[cfg(target_os = "linux")]
+fn runtime_dirs() -> Vec<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let mut candidates: Vec<PathBuf> = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    if let Ok(me) = std::fs::metadata("/proc/self") {
+        candidates.push(PathBuf::from(format!("/run/user/{}", me.uid())));
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in candidates.into_iter().filter_map(|p| p.canonicalize().ok()) {
+        if dir.starts_with("/run")
+            && dir != Path::new("/run")
+            && dir.is_dir()
+            && !dirs.contains(&dir)
+        {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Sockets in `/run` and one level below (and the same in `/var/run` when it is a real
+/// directory), not descending into `skip`.
+#[cfg(target_os = "linux")]
+fn run_sockets(skip: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for root in ["/run", "/var/run"] {
+        if std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+            collect_sockets(Path::new(root), 1, skip, &mut found);
+        }
+    }
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn collect_sockets(dir: &Path, depth: u32, skip: &[PathBuf], found: &mut Vec<PathBuf>) {
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_socket() {
+            found.push(path);
+        } else if kind.is_dir() && depth > 0 && !under_any(&path, skip) {
+            collect_sockets(&path, depth - 1, skip, found);
+        }
+    }
 }
 
 /// When bwrap's error looks like blocked user namespaces, the kernel setting that blocks them.
