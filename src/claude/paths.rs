@@ -62,10 +62,15 @@ impl Paths {
     /// the repo root is the home directory, it stays next to the project's
     /// `.claude/settings.json`.
     pub fn local_settings_root(&self) -> PathBuf {
-        match git_root(&self.project) {
+        match self.git_root() {
             Some(root) if root != self.home => root,
             _ => self.project.clone(),
         }
+    }
+
+    /// The nearest directory at or above the project that holds `.git`.
+    pub fn git_root(&self) -> Option<PathBuf> {
+        git_root(&self.project)
     }
 
     /// Shorten a path for display: `~` for home, `.` for the project.
@@ -109,4 +114,20 @@ fn git_root(start: &Path) -> Option<PathBuf> {
         .ancestors()
         .find(|dir| dir.join(".git").exists())
         .map(Path::to_path_buf)
+}
+
+/// For a linked worktree, the main checkout's root. The worktree's `.git` is a file reading
+/// `gitdir: <main>/.git/worktrees/<name>`.
+pub fn main_checkout(root: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(root.join(".git")).ok()?;
+    let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let worktrees = root.join(gitdir).parent()?.to_path_buf();
+    if worktrees.file_name()? != "worktrees" {
+        return None;
+    }
+    let dot_git = worktrees.parent()?;
+    if dot_git.file_name()? != ".git" {
+        return None;
+    }
+    dot_git.parent().map(Path::to_path_buf)
 }
