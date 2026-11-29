@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "~/bin/user-guard.sh", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}
