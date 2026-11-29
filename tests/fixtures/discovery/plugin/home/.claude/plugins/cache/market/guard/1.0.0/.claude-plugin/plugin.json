@@ -1,0 +1,8 @@
+{
+  "name": "guard",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/start.js"] } ] }
+    ]
+  }
+}

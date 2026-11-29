@@ -1,0 +1,7 @@
+{
+  "enabledPlugins": {
+    "guard@market": true,
+    "gone@market": true,
+    "off@market": false
+  }
+}

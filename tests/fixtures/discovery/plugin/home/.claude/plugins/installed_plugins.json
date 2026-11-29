@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "plugins": {
+    "guard@market": [
+      {
+        "scope": "user",
+        "installPath": "$HOME/.claude/plugins/cache/market/guard/1.0.0",
+        "version": "1.0.0"
+      }
+    ],
+    "off@market": [
+      {
+        "scope": "user",
+        "installPath": "$HOME/.claude/plugins/cache/market/guard/1.0.0",
+        "version": "1.0.0"
+      }
+    ]
+  }
+}
