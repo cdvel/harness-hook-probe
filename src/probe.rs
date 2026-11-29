@@ -98,10 +98,12 @@ pub fn run_probes(
     opts: &Options,
 ) -> anyhow::Result<Vec<ProbeResult>> {
     let scratch = Scratch::new()?;
-    let transcript = scratch.path().join("transcript.jsonl");
-    std::fs::write(&transcript, "")?;
+    // Each hook gets its own scratch directory with an empty transcript in it, so the path in
+    // the event is readable inside the sandbox, which only exposes that directory.
     for i in 0..hooks.len() {
-        std::fs::create_dir_all(scratch.path().join(format!("hook-{i}")))?;
+        let dir = scratch.path().join(format!("hook-{i}"));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("transcript.jsonl"), "")?;
     }
 
     let results: Mutex<Vec<Option<ProbeResult>>> = Mutex::new(vec![None; probes.len()]);
@@ -122,7 +124,7 @@ pub fn run_probes(
                         *n += 1;
                         *n - 1
                     };
-                    let result = probe_one(hooks, &probes[idx], opts, scratch.path(), &transcript);
+                    let result = probe_one(hooks, &probes[idx], opts, scratch.path());
                     results.lock().unwrap()[idx] = Some(result);
                 }
             });
@@ -137,15 +139,7 @@ pub fn run_probes(
         .collect())
 }
 
-fn probe_one(
-    hooks: &[Hook],
-    probe: &Probe,
-    opts: &Options,
-    scratch: &Path,
-    transcript: &Path,
-) -> ProbeResult {
-    let event = claude::event::event(probe, &opts.project, transcript);
-    let stdin = serde_json::to_vec(&event).unwrap_or_default();
+fn probe_one(hooks: &[Hook], probe: &Probe, opts: &Options, scratch: &Path) -> ProbeResult {
     let mut verdicts = Vec::new();
     for (i, hook) in hooks.iter().enumerate() {
         if !hook.status.runs() || !claude::matcher::fires_at(hook, probe, &opts.project) {
@@ -159,6 +153,9 @@ fn probe_one(
             .or(hook.timeout)
             .unwrap_or(DEFAULT_TIMEOUT_SECS);
         let hook_scratch = scratch.join(format!("hook-{i}"));
+        let transcript = hook_scratch.join("transcript.jsonl");
+        let event = claude::event::event(probe, &opts.project, &transcript);
+        let stdin = serde_json::to_vec(&event).unwrap_or_default();
         let spec = run::Spec {
             command,
             stdin: &stdin,
