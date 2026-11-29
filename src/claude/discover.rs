@@ -197,6 +197,12 @@ fn handler(h: &Value) -> Handler {
     let Some(command) = h.get("command").and_then(Value::as_str) else {
         return Handler::Other("command without a command".into());
     };
+    // An async hook runs in the background and can't block the tool call, so probing it
+    // would credit it with blocks the harness never applies.
+    let is_async = |key| h.get(key).and_then(Value::as_bool) == Some(true);
+    if is_async("async") || is_async("asyncRewake") {
+        return Handler::Other("async command, can't block".into());
+    }
     match h.get("args") {
         None => {
             if h.get("shell").and_then(Value::as_str) == Some("powershell") {
@@ -382,6 +388,10 @@ mod tests {
         assert_eq!(
             h(json!({"type": "command", "command": "g", "shell": "powershell"})),
             Handler::Other("powershell command".into())
+        );
+        assert_eq!(
+            h(json!({"type": "command", "command": "g", "async": true})),
+            Handler::Other("async command, can't block".into())
         );
     }
 
