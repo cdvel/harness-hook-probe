@@ -2,10 +2,14 @@
 //! inside a sandbox (bubblewrap on Linux, sandbox-exec on macOS).
 //!
 //! The hook runs as `sh -c <command>` in its own process group. On timeout the whole group
-//! is killed, so a hook that leaves a sleeping child behind still returns on time.
+//! is killed, so a hook that leaves a sleeping child behind still returns on time. Under
+//! isolation the command is started through a small wrapper that first creates a marker file
+//! in the scratch directory: if the marker is missing afterwards, the sandbox never started
+//! the hook, and the run is reported as a spawn error instead of a hook failure.
 
 use crate::model::RunOutput;
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -44,6 +48,10 @@ const MAX_POLL: Duration = Duration::from_millis(20);
 /// Appended to every sandbox failure reported by `run`.
 const NO_ISOLATE_HINT: &str = "rerun with --no-isolate to run hooks without the sandbox";
 
+/// Runs inside the sandbox: creates the marker file named by `$1`, then runs the hook
+/// command (`$2`) exactly as `sh -c <command>` would.
+const WRAPPER: &str = r#": > "$1" && shift && exec sh -c "$1""#;
+
 /// Makes marker names and check directories unique within this process.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -52,6 +60,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 /// The hook gets `TMPDIR`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` pointing at `tmp`, `cache`
 /// and `state` under `scratch`; these override the same names in `env`. `timed_out` is set
 /// when the hook, or a process holding its output open, was still running at the timeout.
+/// Under bubblewrap a hook killed by a signal shows as exit code 128 + the signal number,
+/// because that is all bwrap reports.
 pub fn run(spec: &Spec) -> RunOutput {
     match run_checked(spec) {
         Ok(out) => out,
@@ -362,16 +372,215 @@ fn excerpt(stderr: &str) -> String {
     short
 }
 
+/// Finds `name` in this process's PATH, so a hook's own PATH can't hide the sandbox tool.
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|p| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
+#[cfg(target_os = "linux")]
+const SANDBOX_TOOL: &str = "bwrap";
+#[cfg(target_os = "macos")]
+const SANDBOX_TOOL: &str = "sandbox-exec";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn launcher_error(e: &std::io::Error) -> String {
+    format!("could not start {SANDBOX_TOOL}: {e}")
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn launcher_error(e: &std::io::Error) -> String {
     format!("could not start the sandbox: {e}")
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn sandbox_failed(stderr: &str) -> String {
+    let own_prefix = format!("{SANDBOX_TOOL}: ");
+    let detail = stderr.trim_start();
+    let detail = detail.strip_prefix(own_prefix.as_str()).unwrap_or(detail);
+    let mut msg = format!(
+        "{SANDBOX_TOOL} could not start the sandbox: {}",
+        excerpt(detail)
+    );
+    if let Some(hint) = setup_hint(stderr) {
+        msg.push_str(" (");
+        msg.push_str(&hint);
+        msg.push(')');
+    }
+    msg
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn sandbox_failed(stderr: &str) -> String {
     format!("the sandbox could not start: {}", excerpt(stderr))
 }
 
+// --- Linux: bubblewrap ---------------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+fn sandbox_command(spec: &Spec, scratch: &Path, marker: &Path) -> Result<Command, SetupError> {
+    let bwrap = find_in_path("bwrap").ok_or_else(|| {
+        sandbox(
+            "bubblewrap (bwrap) is not installed or not on PATH; install the bubblewrap package"
+                .into(),
+        )
+    })?;
+    let cwd = spec
+        .cwd
+        .canonicalize()
+        .map_err(|e| plain(format!("working directory {}: {e}", spec.cwd.display())))?;
+    let mut cmd = Command::new(bwrap);
+    cmd.args(bwrap_args(scratch, &cwd))
+        .args(["sh", "-c", WRAPPER, "harness-hook-probe"])
+        .arg(marker)
+        .arg(spec.command);
+    Ok(cmd)
+}
+
+/// The bubblewrap options: every namespace unshared (so no network), the host filesystem
+/// read-only, fresh `/dev`, `/proc` and `/tmp`, and only the scratch directory writable.
+/// PATH entries, the home directory and the working directory that the new `/tmp` would
+/// hide are bound back read-only.
+#[cfg(target_os = "linux")]
+fn bwrap_args(scratch: &Path, cwd: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = [
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-all",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+    ]
+    .map(std::ffi::OsString::from)
+    .to_vec();
+    let mut push = |items: &[&Path]| args.extend(items.iter().map(|p| p.as_os_str().to_owned()));
+
+    let hidden = vec![PathBuf::from("/tmp")];
+    let mut keep: Vec<PathBuf> = Vec::new();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    for dir in std::env::split_paths(&path).chain(home) {
+        if dir.is_absolute() && under_any(&dir, &hidden) && dir.is_dir() && !keep.contains(&dir) {
+            keep.push(dir);
+        }
+    }
+    if under_any(cwd, &hidden) {
+        keep.push(cwd.to_path_buf());
+    }
+    for dir in &keep {
+        push(&[Path::new("--ro-bind"), dir, dir]);
+    }
+    push(&[Path::new("--bind"), scratch, scratch]);
+    push(&[Path::new("--chdir"), cwd]);
+    args
+}
+
+#[cfg(target_os = "linux")]
+fn under_any(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|r| path.starts_with(r))
+}
+
+/// When bwrap's error looks like blocked user namespaces, the kernel setting that blocks them.
+#[cfg(target_os = "linux")]
+fn setup_hint(stderr: &str) -> Option<String> {
+    let lower = stderr.to_ascii_lowercase();
+    let looks_blocked = [
+        "namespace",
+        "uid map",
+        "permission denied",
+        "operation not permitted",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+    if !looks_blocked {
+        return None;
+    }
+    let setting = |path: &str| {
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|s| s.trim().to_string())
+    };
+    if setting("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref() == Some("1") {
+        return Some(
+            "AppArmor blocks unprivileged user namespaces here, as Ubuntu 24.04 does by \
+             default; an AppArmor profile for bwrap or \
+             kernel.apparmor_restrict_unprivileged_userns=0 allows them"
+                .into(),
+        );
+    }
+    if setting("/proc/sys/kernel/unprivileged_userns_clone").as_deref() == Some("0") {
+        return Some(
+            "unprivileged user namespaces are disabled (kernel.unprivileged_userns_clone=0)".into(),
+        );
+    }
+    if setting("/proc/sys/user/max_user_namespaces").as_deref() == Some("0") {
+        return Some("user namespaces are disabled (user.max_user_namespaces=0)".into());
+    }
+    Some("unprivileged user namespaces may be blocked on this system".into())
+}
+
+// --- macOS: sandbox-exec -------------------------------------------------------------------
+
+#[cfg(target_os = "macos")]
+fn sandbox_command(spec: &Spec, scratch: &Path, marker: &Path) -> Result<Command, SetupError> {
+    let fallback = Path::new("/usr/bin/sandbox-exec");
+    let tool = find_in_path("sandbox-exec")
+        .or_else(|| fallback.is_file().then(|| fallback.to_path_buf()))
+        .ok_or_else(|| sandbox("sandbox-exec was not found (macOS ships it in /usr/bin)".into()))?;
+    let mut cmd = Command::new(tool);
+    cmd.arg("-p")
+        .arg(seatbelt_profile(scratch))
+        .args(["sh", "-c", WRAPPER, "harness-hook-probe"])
+        .arg(marker)
+        .arg(spec.command);
+    Ok(cmd)
+}
+
+/// The sandbox-exec profile: everything allowed except outbound network (IP and Unix
+/// sockets) and file writes outside the scratch directory, `/dev` and the system temp
+/// directories. Later rules take precedence, so the final `allow` reopens those paths.
+/// Unverified on a real Mac at the time of writing; the macOS CI job runs the isolation tests.
+#[cfg(target_os = "macos")]
+fn seatbelt_profile(scratch: &Path) -> String {
+    let quoted = scratch
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    [
+        "(version 1)".to_string(),
+        "(allow default)".to_string(),
+        "(deny network-outbound)".to_string(),
+        "(deny file-write*)".to_string(),
+        format!(
+            "(allow file-write* (subpath \"/dev\") (subpath \"/private/tmp\") \
+             (subpath \"/private/var/folders\") (subpath \"{quoted}\"))"
+        ),
+    ]
+    .join("\n")
+}
+
+#[cfg(target_os = "macos")]
+fn setup_hint(_stderr: &str) -> Option<String> {
+    None
+}
+
+// --- Elsewhere: no sandbox -----------------------------------------------------------------
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn sandbox_command(_spec: &Spec, _scratch: &Path, _marker: &Path) -> Result<Command, SetupError> {
-    Err(sandbox("isolation is not implemented yet".into()))
+    Err(sandbox(
+        "isolation is only available on Linux (bubblewrap) and macOS (sandbox-exec)".into(),
+    ))
 }
 
 /// A fresh directory for `check_isolation`, used as both scratch and working directory.
