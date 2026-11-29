@@ -148,7 +148,7 @@ fn probe_one(
     let stdin = serde_json::to_vec(&event).unwrap_or_default();
     let mut verdicts = Vec::new();
     for (i, hook) in hooks.iter().enumerate() {
-        if !hook.status.runs() || !claude::matcher::fires(hook, probe) {
+        if !hook.status.runs() || !claude::matcher::fires_at(hook, probe, &opts.project) {
             continue;
         }
         let crate::model::Handler::Command(command) = &hook.handler else {
