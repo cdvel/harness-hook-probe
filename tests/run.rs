@@ -51,6 +51,20 @@ fn sh(command: &str) -> RunOutput {
     run_in(&dirs(), command, b"", &[], LONG, false)
 }
 
+/// True when the sandbox can start here. CI is set up for it, so there a failure is an error.
+fn sandbox_works() -> bool {
+    match run::check_isolation() {
+        Ok(()) => true,
+        Err(why) if std::env::var_os("CI").is_some() => {
+            panic!("the sandbox must start in CI: {why}")
+        }
+        Err(why) => {
+            eprintln!("skipping: the sandbox can't start here: {why}");
+            false
+        }
+    }
+}
+
 /// True once no process has this pid (waits for it to be reaped).
 fn gone(pid: &str) -> bool {
     for _ in 0..40 {
@@ -208,4 +222,108 @@ fn a_missing_working_directory_is_a_spawn_error() {
     let err = out.spawn_error.expect("spawn error");
     assert!(err.contains("does-not-exist"), "{err}");
     assert_eq!(out.code, None);
+}
+
+// --- With the sandbox ----------------------------------------------------------------------
+
+#[test]
+fn sandboxed_hook_gets_stdin_cwd_and_exit_code() {
+    if !sandbox_works() {
+        return;
+    }
+    let d = dirs();
+    std::fs::write(d.cwd.join("rules.txt"), "deny rm\n").unwrap();
+    let out = run_in(
+        &d,
+        "cat; cat rules.txt; echo warn >&2; exit 3",
+        b"{\"tool_name\":\"Bash\"}\n",
+        &[],
+        LONG,
+        true,
+    );
+    assert_eq!(out.spawn_error, None);
+    assert_eq!(out.stdout, "{\"tool_name\":\"Bash\"}\ndeny rm\n");
+    assert_eq!(out.stderr, "warn\n");
+    assert_eq!(out.code, Some(3));
+}
+
+#[test]
+fn sandboxed_hook_cannot_write_the_home_directory() {
+    if !sandbox_works() {
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
+    let name = format!(".harness-hook-probe-write-test-{}", std::process::id());
+    let target = home.join(&name);
+    let out = run_in(
+        &dirs(),
+        &format!(r#"touch "$HOME/{name}""#),
+        b"",
+        &[],
+        LONG,
+        true,
+    );
+    let written = target.exists();
+    let _ = std::fs::remove_file(&target);
+    assert!(!written, "the sandboxed hook wrote {}", target.display());
+    assert_eq!(out.spawn_error, None);
+    assert_ne!(out.code, Some(0));
+}
+
+#[test]
+fn sandboxed_hook_can_write_its_scratch_directory() {
+    if !sandbox_works() {
+        return;
+    }
+    let d = dirs();
+    let out = run_in(
+        &d,
+        r#"printf state > "$XDG_STATE_HOME/note" && printf temp > "$TMPDIR/note""#,
+        b"",
+        &[],
+        LONG,
+        true,
+    );
+    assert_eq!(out.spawn_error, None);
+    assert_eq!(out.code, Some(0), "stderr: {}", out.stderr);
+    let read = |sub: &str| std::fs::read_to_string(d.scratch.join(sub).join("note")).unwrap();
+    assert_eq!(read("state"), "state");
+    assert_eq!(read("tmp"), "temp");
+}
+
+#[test]
+fn sandboxed_hook_has_no_network() {
+    if !sandbox_works() {
+        return;
+    }
+    // Only ever run inside the sandbox: outside it this would open a real connection.
+    let out = run_in(
+        &dirs(),
+        "command -v bash >/dev/null || exit 99; exec bash -c 'exec 3<>/dev/tcp/1.1.1.1/53'",
+        b"",
+        &[],
+        LONG,
+        true,
+    );
+    assert_eq!(out.spawn_error, None);
+    assert_ne!(out.code, Some(99), "bash is needed for this test");
+    assert_ne!(out.code, Some(0), "the sandboxed hook opened a connection");
+}
+
+#[test]
+fn sandboxed_timeout_returns_quickly() {
+    if !sandbox_works() {
+        return;
+    }
+    let start = Instant::now();
+    let out = run_in(
+        &dirs(),
+        "sh -c 'sleep 30' & sleep 30",
+        b"",
+        &[],
+        Duration::from_secs(1),
+        true,
+    );
+    assert!(out.timed_out);
+    assert!(start.elapsed() < Duration::from_secs(6));
 }
