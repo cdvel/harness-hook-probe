@@ -3,4 +3,8 @@
 pub mod decision;
 pub mod discover;
 pub mod event;
+pub mod load;
 pub mod matcher;
+pub mod merge;
+pub mod paths;
+pub mod resolve;
