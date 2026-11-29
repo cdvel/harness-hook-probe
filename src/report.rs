@@ -102,9 +102,9 @@ pub fn hooks_text(hooks: &[Hook], notes: &[String], project: &Path) -> String {
         for h in hooks {
             rows.push(vec![
                 status_label(&h.status),
-                clip(&scope_label(&h.scope), 36),
+                clip(&scope_label(&h.scope), 44),
                 h.event.clone(),
-                clip(h.matcher.as_deref().unwrap_or("*"), 24),
+                clip(h.matcher.as_deref().unwrap_or("*"), 32),
                 clip(&handler_label(&h.handler), 70),
             ]);
         }
