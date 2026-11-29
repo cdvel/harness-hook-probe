@@ -3,6 +3,7 @@
 
 use super::load::{Kind, Scope as SettingsScope};
 use super::paths::Paths;
+use super::plugins;
 use super::resolve::{Origin, Resolved, resolve};
 use crate::model::{Handler, Hook, HookStatus, Scope};
 use serde_json::Value;
@@ -47,7 +48,7 @@ const PLACEHOLDERS: &[&str] = &[
 ];
 
 /// Every hook handler Claude Code sees for `opts.project`, in load order: user, project,
-/// local and managed settings. Identical handlers are listed once.
+/// local and managed settings, then enabled plugins by id. Identical handlers are listed once.
 pub fn discover(opts: &Options) -> anyhow::Result<Discovery> {
     let paths = Paths::new(
         &opts.project,
@@ -81,6 +82,35 @@ pub fn discover(opts: &Options) -> anyhow::Result<Discovery> {
             env: vec![("CLAUDE_PROJECT_DIR".into(), project_dir.clone())],
         };
         add_hooks(&mut hooks, events, &ctx);
+    }
+
+    let display = |p: &Path| r.paths.display(p);
+    for plugin in plugins::enabled(&r, &mut notes) {
+        let scope = plugin.enabled_scope(&r);
+        let origin = Origin::Plugin {
+            managed: scope == SettingsScope::Managed,
+            repo: scope.is_repo(),
+        };
+        let env = vec![
+            ("CLAUDE_PROJECT_DIR".to_string(), project_dir.clone()),
+            (
+                "CLAUDE_PLUGIN_ROOT".to_string(),
+                plugin.root.display().to_string(),
+            ),
+            (
+                "CLAUDE_PLUGIN_DATA".to_string(),
+                plugin.data_dir.display().to_string(),
+            ),
+        ];
+        for file in plugins::hook_files(&plugin, &display, &mut notes) {
+            let ctx = Context {
+                scope: Scope::Plugin(plugin.id.clone()),
+                source: &file.path,
+                status: r.hook_status(origin),
+                env: env.clone(),
+            };
+            add_hooks(&mut hooks, &file.events, &ctx);
+        }
     }
 
     frontmatter_note(&r.paths, &mut notes);

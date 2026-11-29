@@ -27,8 +27,9 @@ pub enum Origin {
     /// A settings file of this scope.
     Settings(Scope),
     /// An enabled plugin. `managed` is true when managed settings enable it, which exempts it
-    /// from `allowManagedHooksOnly`.
-    Plugin { managed: bool },
+    /// from `allowManagedHooksOnly`. `repo` is true when project or local settings enable it,
+    /// which makes it wait for workspace trust.
+    Plugin { managed: bool, repo: bool },
 }
 
 #[derive(Debug)]
@@ -92,16 +93,18 @@ impl Resolved {
                 ));
             }
         }
-        if !managed
-            && origin != (Origin::Plugin { managed: true })
-            && self.flag("allowManagedHooksOnly").is_some()
-        {
+        let managed_plugin = matches!(origin, Origin::Plugin { managed: true, .. });
+        if !managed && !managed_plugin && self.flag("allowManagedHooksOnly").is_some() {
             return HookStatus::Ignored("allowManagedHooksOnly is set in managed settings".into());
         }
-        if let Origin::Settings(scope) = origin {
-            if scope.is_repo() && self.trust != Trust::Accepted {
-                return HookStatus::AfterTrust;
-            }
+        // Unverified for plugins: assumes a plugin that only repo settings enable waits for the
+        // same trust as hooks in those files.
+        let repo = match origin {
+            Origin::Settings(scope) => scope.is_repo(),
+            Origin::Plugin { repo, .. } => repo,
+        };
+        if repo && self.trust != Trust::Accepted {
+            return HookStatus::AfterTrust;
         }
         HookStatus::Active
     }

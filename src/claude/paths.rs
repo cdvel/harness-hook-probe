@@ -15,6 +15,9 @@ pub struct Paths {
     pub claude_json: PathBuf,
     /// Directory holding `managed-settings.json` and `managed-settings.d/`.
     pub managed_dir: PathBuf,
+    /// Plugins root: `<config_dir>/plugins`, or `$CLAUDE_CODE_PLUGIN_CACHE_DIR` when set and
+    /// the config directory was not given explicitly.
+    pub plugins_dir: PathBuf,
     /// The project being probed (the session's working directory).
     pub project: PathBuf,
 }
@@ -32,11 +35,11 @@ impl Paths {
             Some(home) => home,
             None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?),
         };
-        let config_dir = config_dir.or_else(|| {
-            std::env::var_os("CLAUDE_CONFIG_DIR")
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from)
-        });
+        let plugins_env = match config_dir {
+            Some(_) => None,
+            None => env_dir("CLAUDE_CODE_PLUGIN_CACHE_DIR"),
+        };
+        let config_dir = config_dir.or_else(|| env_dir("CLAUDE_CONFIG_DIR"));
         let (config_dir, claude_json) = match config_dir {
             None => (home.join(".claude"), home.join(".claude.json")),
             Some(dir) => {
@@ -48,6 +51,7 @@ impl Paths {
             .canonicalize()
             .with_context(|| format!("project path {}", project.display()))?;
         Ok(Self {
+            plugins_dir: plugins_env.unwrap_or_else(|| config_dir.join("plugins")),
             home,
             config_dir,
             claude_json,
@@ -97,6 +101,12 @@ fn relocated_claude_json(home: &Path, dir: &Path) -> PathBuf {
     } else {
         inside
     }
+}
+
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
 }
 
 fn default_managed_dir() -> PathBuf {
