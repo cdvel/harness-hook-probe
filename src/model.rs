@@ -114,12 +114,21 @@ pub enum Failure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "verdict")]
 pub enum Verdict {
-    Blocked { reason: Option<String> },
-    Asked { reason: Option<String> },
+    Blocked {
+        reason: Option<String>,
+    },
+    Asked {
+        reason: Option<String>,
+    },
     /// The hook did not object. `explicit` is true when it answered `allow`.
-    Allowed { explicit: bool },
+    Allowed {
+        explicit: bool,
+    },
     /// The hook failed. `blocks` is true when the harness then blocks the call anyway.
-    Failed { failure: Failure, blocks: bool },
+    Failed {
+        failure: Failure,
+        blocks: bool,
+    },
 }
 
 /// What happened when a hook process ran.
