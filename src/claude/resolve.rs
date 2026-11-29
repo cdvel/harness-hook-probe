@@ -1,11 +1,13 @@
 // Adapted from harness-blast-radius (MIT), src/claude/resolve.rs.
 //! Resolve loaded files into the settings that decide which hooks run.
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 
 use super::load::{Kind, Loaded, Scope, load};
 use super::merge::{Node, SrcId};
-use super::paths::Paths;
+use super::paths::{Paths, main_checkout};
 use crate::model::HookStatus;
 
 /// Hook settings only honored in managed policy.
@@ -119,15 +121,33 @@ fn projects(loaded: &Loaded) -> Option<&Value> {
     loaded.first(Kind::ClaudeJson)?.1.get("projects")
 }
 
-/// Trust accepted for the project or any parent directory.
+/// Directories whose trust covers the project, nearest first.
 ///
-/// Unverified: assumes trusting a folder also trusts its subfolders.
+/// In a git repository Claude Code keys trust on the repository root (the main checkout's root
+/// for a linked worktree), and trust in a folder above the repository doesn't reach into it.
+/// Outside a repository, trusting a folder covers its subfolders.
+fn trust_dirs(paths: &Paths) -> Vec<PathBuf> {
+    let root = paths.git_root();
+    let mut dirs = Vec::new();
+    for dir in paths.project.ancestors() {
+        dirs.push(dir.to_path_buf());
+        if Some(dir) == root.as_deref() {
+            break;
+        }
+    }
+    if let Some(main) = root.as_deref().and_then(main_checkout) {
+        dirs.push(main);
+    }
+    dirs
+}
+
+/// Trust accepted for a directory that covers the project.
 fn trust_state(paths: &Paths, loaded: &Loaded) -> Trust {
     let Some(projects) = projects(loaded) else {
         return Trust::Unknown;
     };
     let mut seen = false;
-    for dir in paths.project.ancestors() {
+    for dir in trust_dirs(paths) {
         match dir
             .to_str()
             .and_then(|d| projects.get(d)?.get("hasTrustDialogAccepted"))
