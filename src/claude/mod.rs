@@ -7,4 +7,5 @@ pub mod load;
 pub mod matcher;
 pub mod merge;
 pub mod paths;
+pub mod plugins;
 pub mod resolve;
