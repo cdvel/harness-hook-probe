@@ -327,3 +327,35 @@ fn sandboxed_timeout_returns_quickly() {
     assert!(out.timed_out);
     assert!(start.elapsed() < Duration::from_secs(6));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sandbox_hides_host_sockets() {
+    use std::os::unix::fs::FileTypeExt;
+    if !sandbox_works() {
+        return;
+    }
+    let mut sockets = vec![
+        PathBuf::from("/run/docker.sock"),
+        PathBuf::from("/run/dbus/system_bus_socket"),
+    ];
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        sockets.push(PathBuf::from(dir).join("bus"));
+    }
+    sockets.retain(|p| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket()));
+    if sockets.is_empty() {
+        eprintln!("no host sockets to check");
+    }
+    for socket in sockets {
+        let out = run_in(
+            &dirs(),
+            &format!("test -S '{}'", socket.display()),
+            b"",
+            &[],
+            LONG,
+            true,
+        );
+        assert_eq!(out.spawn_error, None);
+        assert_eq!(out.code, Some(1), "{} is reachable", socket.display());
+    }
+}
