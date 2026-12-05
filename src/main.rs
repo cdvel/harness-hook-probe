@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use harness_hook_probe::claude::discover::{self, Options as DiscoverOptions};
-use harness_hook_probe::model::{Handler, Hook, HookStatus, Scope};
+use harness_hook_probe::harness::{DiscoverOptions, Harness};
+use harness_hook_probe::model::{Discovery, Handler, Hook, HookStatus, Probe, Scope};
 use harness_hook_probe::probe::{self, Options as ProbeOptions};
 use harness_hook_probe::{corpus, report, run};
 use std::fmt::Write as _;
@@ -18,7 +18,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List the hooks Claude Code will run for a project, from every scope
+    /// List the hooks a harness will run for a project, from every scope
     Hooks {
         #[command(flatten)]
         target: Target,
@@ -62,12 +62,32 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Target {
+    /// Harness whose hooks and rules to use
+    #[arg(long, value_enum, default_value_t = HarnessArg::ClaudeCode)]
+    harness: HarnessArg,
     /// Project to inspect (default: the current directory)
     #[arg(long, value_name = "DIR")]
     project: Option<PathBuf>,
-    /// Managed policy directory (default: per platform)
+    /// Managed or system configuration directory (default: per harness and platform)
     #[arg(long, value_name = "DIR")]
     managed_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum HarnessArg {
+    ClaudeCode,
+    Codex,
+    Goose,
+}
+
+impl From<HarnessArg> for Harness {
+    fn from(h: HarnessArg) -> Self {
+        match h {
+            HarnessArg::ClaudeCode => Harness::ClaudeCode,
+            HarnessArg::Codex => Harness::Codex,
+            HarnessArg::Goose => Harness::Goose,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -77,6 +97,15 @@ enum Format {
 }
 
 impl Target {
+    /// The selected harness, refused while its adapter is still being built.
+    fn harness(&self) -> Result<Harness> {
+        let h = Harness::from(self.harness);
+        if !h.ready() {
+            anyhow::bail!("{} support is not built yet", h.label());
+        }
+        Ok(h)
+    }
+
     fn project(&self) -> Result<PathBuf> {
         let dir = match &self.project {
             Some(p) => p.clone(),
@@ -86,14 +115,14 @@ impl Target {
             .with_context(|| format!("project directory {}", dir.display()))
     }
 
-    fn discover(&self) -> Result<(PathBuf, discover::Discovery)> {
+    fn discover(&self, harness: Harness) -> Result<(PathBuf, Discovery)> {
         let project = self.project()?;
         let opts = DiscoverOptions {
             project: project.clone(),
             managed_dir: self.managed_dir.clone(),
             ..DiscoverOptions::default()
         };
-        let found = discover::discover(&opts)?;
+        let found = harness.discover(&opts)?;
         Ok((project, found))
     }
 }
@@ -108,7 +137,7 @@ fn print(format: Format, text: String, json: serde_json::Value) {
     }
 }
 
-fn select_probes(category: &[String]) -> Result<Vec<harness_hook_probe::model::Probe>> {
+fn select_probes(category: &[String]) -> Result<Vec<Probe>> {
     let all = corpus::builtin()?;
     if category.is_empty() {
         return Ok(all);
@@ -130,11 +159,12 @@ fn real_main() -> Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Command::Hooks { target, format } => {
-            let (project, found) = target.discover()?;
+            let harness = target.harness()?;
+            let (project, found) = target.discover(harness)?;
             print(
                 format,
-                report::hooks_text(&found.hooks, &found.notes, &project),
-                report::hooks_json(&found.hooks, &found.notes, &project),
+                report::hooks_text(harness, &found.hooks, &found.notes, &project),
+                report::hooks_json(harness, &found.hooks, &found.notes, &project),
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -157,6 +187,7 @@ fn real_main() -> Result<ExitCode> {
             all,
             format,
         } => {
+            let harness = target.harness()?;
             let isolate = !no_isolate;
             if isolate {
                 if let Err(why) = run::check_isolation() {
@@ -177,12 +208,15 @@ fn real_main() -> Result<ExitCode> {
                     scope: Scope::Cli,
                     source: PathBuf::from("--hook-command"),
                     status: HookStatus::Active,
-                    env: vec![("CLAUDE_PROJECT_DIR".into(), project.display().to_string())],
+                    env: harness.hook_env(&project),
                 }],
-                None => target.discover()?.1.hooks,
+                None => target.discover(harness)?.1.hooks,
             };
-            let probes = select_probes(&category)?;
+            let (probes, skipped): (Vec<Probe>, Vec<Probe>) = select_probes(&category)?
+                .into_iter()
+                .partition(|p| harness.tool_name(p.tool).is_some());
             let opts = ProbeOptions {
+                harness,
                 project,
                 isolate,
                 timeout,
@@ -190,8 +224,8 @@ fn real_main() -> Result<ExitCode> {
             let results = probe::run_probes(&hooks, &probes, &opts)?;
             print(
                 format,
-                report::probe_text(&hooks, &results, all, isolate),
-                report::probe_json(&hooks, &results, isolate),
+                report::probe_text(harness, &hooks, &results, &skipped, all, isolate),
+                report::probe_json(harness, &hooks, &results, &skipped, isolate),
             );
             let s = report::summarize(&results);
             Ok(if s.got_through + s.unseen > 0 {

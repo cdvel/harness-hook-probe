@@ -1,6 +1,6 @@
 //! Sends every probe to every hook that would see it and combines the answers.
 
-use crate::claude;
+use crate::harness::Harness;
 use crate::model::{Hook, Probe, Verdict};
 use crate::run;
 use serde::Serialize;
@@ -11,6 +11,8 @@ use std::time::Duration;
 /// How to run the probes.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// Whose rules decide which hooks fire and what their answers mean.
+    pub harness: Harness,
     /// Working directory for every hook (the project).
     pub project: PathBuf,
     pub isolate: bool,
@@ -66,8 +68,8 @@ pub struct ProbeResult {
     pub verdicts: Vec<HookVerdict>,
 }
 
-/// Combines the answers of every hook that saw a probe, the way Claude Code does:
-/// deny wins over ask, ask over allow.
+/// Combines the answers of every hook that saw a probe: a block wins over ask, ask over
+/// allow (Claude Code's order; an adapter whose harness has no ask never returns one).
 pub fn combine(verdicts: &[HookVerdict]) -> Outcome {
     if verdicts.is_empty() {
         return Outcome::Unseen;
@@ -145,7 +147,7 @@ pub fn run_probes(
 fn probe_one(hooks: &[Hook], probe: &Probe, opts: &Options, scratch: &Path) -> ProbeResult {
     let mut verdicts = Vec::new();
     for (i, hook) in hooks.iter().enumerate() {
-        if !hook.status.runs() || !claude::matcher::fires_at(hook, probe, &opts.project) {
+        if !hook.status.runs() || !opts.harness.fires(hook, probe, &opts.project) {
             continue;
         }
         let crate::model::Handler::Command(command) = &hook.handler else {
@@ -157,7 +159,7 @@ fn probe_one(hooks: &[Hook], probe: &Probe, opts: &Options, scratch: &Path) -> P
             .unwrap_or(DEFAULT_TIMEOUT_SECS);
         let hook_scratch = scratch.join(format!("hook-{i}"));
         let transcript = hook_scratch.join("transcript.jsonl");
-        let event = claude::event::event(probe, &opts.project, &transcript);
+        let event = opts.harness.event(probe, &opts.project, &transcript);
         let stdin = serde_json::to_vec(&event).unwrap_or_default();
         let spec = run::Spec {
             command,
@@ -169,7 +171,7 @@ fn probe_one(hooks: &[Hook], probe: &Probe, opts: &Options, scratch: &Path) -> P
             scratch: &hook_scratch,
         };
         let out = run::run(&spec);
-        let verdict = claude::decision::decide(&out, hook.on_failure_block);
+        let verdict = opts.harness.decide(&out, hook);
         let stderr = match verdict {
             Verdict::Failed { .. } => error_line(&out.stderr),
             _ => None,
