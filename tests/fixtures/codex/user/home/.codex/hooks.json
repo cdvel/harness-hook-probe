@@ -1,0 +1,63 @@
+{
+  "description": "user guards",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "trusted-guard.sh",
+            "timeout": 5,
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "new-guard.sh"
+          },
+          {
+            "type": "command",
+            "command": "edited-guard.sh --strict"
+          },
+          {
+            "type": "command",
+            "command": "disabled-guard.sh"
+          },
+          {
+            "type": "command",
+            "command": "background-guard.sh",
+            "async": true
+          },
+          {
+            "type": "prompt",
+            "prompt": "Is this command safe?"
+          },
+          {
+            "type": "mcp_tool",
+            "server": "policy",
+            "tool": "check"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash(",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bad-matcher-guard.sh"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "post-log.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

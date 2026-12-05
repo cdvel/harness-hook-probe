@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "project-guard.sh"
+          },
+          {
+            "type": "command",
+            "command": "project-new.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
