@@ -56,7 +56,7 @@ harness-hook-probe probe --hook-command './my-guard.sh'   # test a guard before 
 
 ```text
 $ harness-hook-probe probe --hook-command examples/guards/naive-guard.sh
-Probed 63 tool calls against 1 PreToolUse hook (isolated)
+Probed 63 tool calls against 1 Claude Code PreToolUse hook (isolated)
   [1] --hook-command  matcher *  examples/guards/naive-guard.sh
 
 Got through (27)
