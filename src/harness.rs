@@ -23,6 +23,9 @@ pub struct DiscoverOptions {
     pub project: PathBuf,
     /// Home directory (default `$HOME`).
     pub home: Option<PathBuf>,
+    /// The harness's own configuration directory (Claude Code `CLAUDE_CONFIG_DIR`, Codex
+    /// `CODEX_HOME`); default from the environment, else under the home directory.
+    pub config_dir: Option<PathBuf>,
     /// The harness's managed or system configuration directory (default per platform).
     pub managed_dir: Option<PathBuf>,
 }
@@ -64,7 +67,7 @@ impl Harness {
             Harness::ClaudeCode => claude::discover::discover(&claude::discover::Options {
                 project: opts.project.clone(),
                 home: opts.home.clone(),
-                config_dir: None,
+                config_dir: opts.config_dir.clone(),
                 managed_dir: opts.managed_dir.clone(),
             }),
             Harness::Codex => codex::discover(opts),
