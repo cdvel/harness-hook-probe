@@ -1,4 +1,4 @@
-//! goose adapter: event shape, matching and decision rules, checked against
+//! goose adapter: hook discovery, event shape, matching and decision rules, checked against
 //! goose v1.62.0 (<https://github.com/aaif-goose/goose/tree/v1.62.0>).
 //!
 //! goose reads hooks only from plugins (`<plugin>/hooks/hooks.json`). It runs each command
@@ -9,19 +9,22 @@
 //! session started there. Each module cites the goose source it follows.
 
 pub mod decision;
+pub mod discover;
 pub mod event;
+pub mod hooks_file;
 pub mod matcher;
+mod yaml;
 
 use crate::harness::DiscoverOptions;
 use crate::model::{Discovery, Hook, Probe, ProbeTool, RunOutput, Verdict};
 use serde_json::Value;
 use std::path::Path;
 
-pub const READY: bool = false;
+pub const READY: bool = true;
 
-/// Every hook goose sees for `opts.project`. Not built yet.
-pub fn discover(_opts: &DiscoverOptions) -> anyhow::Result<Discovery> {
-    anyhow::bail!("goose hook discovery is not built yet")
+/// Every hook goose sees for `opts.project`.
+pub fn discover(opts: &DiscoverOptions) -> anyhow::Result<Discovery> {
+    discover::discover(opts)
 }
 
 /// goose's name for a probe's tool, or `None` when goose has no such tool.
