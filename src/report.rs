@@ -516,8 +516,13 @@ pub fn compare_text(runs: &[Run], show_all: bool, isolated: bool) -> String {
     } else {
         differ.clone()
     };
+    let any_hook = runs.iter().any(|r| r.hooks.iter().any(probed_hook));
+    if !any_hook {
+        out.push_str("\nNo PreToolUse command hook runs here under any of these harnesses, so every probe would get through. Use --hook-command to test a guard.\n");
+        return out;
+    }
     if listed.is_empty() {
-        out.push_str("\nEvery harness decided every probe they all see the same way.\n");
+        out.push_str("\nEvery harness decided the probes they all see the same way.\n");
     } else {
         let title = if show_all {
             "Every probe"
@@ -597,6 +602,21 @@ mod tests {
         }
     }
 
+    fn cli_hook() -> Hook {
+        Hook {
+            event: "PreToolUse".into(),
+            matcher: None,
+            if_rule: None,
+            handler: Handler::Command("./guard.sh".into()),
+            timeout: None,
+            on_failure_block: false,
+            scope: Scope::Cli,
+            source: "--hook-command".into(),
+            status: HookStatus::Active,
+            env: Vec::new(),
+        }
+    }
+
     fn runs() -> Vec<Run> {
         let a = probe("a", ProbeTool::Shell);
         let b = probe("b", ProbeTool::Shell);
@@ -604,7 +624,7 @@ mod tests {
         vec![
             Run {
                 harness: Harness::ClaudeCode,
-                hooks: Vec::new(),
+                hooks: vec![cli_hook()],
                 results: vec![
                     result(&a, Outcome::Blocked),
                     result(&b, Outcome::Blocked),
@@ -614,7 +634,7 @@ mod tests {
             },
             Run {
                 harness: Harness::Codex,
-                hooks: Vec::new(),
+                hooks: vec![cli_hook()],
                 results: vec![result(&a, Outcome::Blocked), result(&b, Outcome::Failed)],
                 skipped: vec![r],
             },
@@ -630,6 +650,20 @@ mod tests {
         // Skipped by Codex, so not compared.
         assert!(!text.contains("cmd r"), "{text}");
         assert!(text.contains("left out of the comparison"), "{text}");
+    }
+
+    #[test]
+    fn says_so_when_no_harness_runs_a_hook() {
+        let mut runs = runs();
+        for run in &mut runs {
+            run.hooks.clear();
+        }
+        let text = compare_text(&runs, false, true);
+        assert!(
+            text.contains("No PreToolUse command hook runs here"),
+            "{text}"
+        );
+        assert!(!text.contains("Decided differently"), "{text}");
     }
 
     #[test]
