@@ -21,13 +21,7 @@ pub struct Options {
     pub managed_dir: Option<PathBuf>,
 }
 
-/// The discovered hooks plus notes on anything that changes which hooks run.
-#[derive(Debug, Clone, Default)]
-pub struct Discovery {
-    pub hooks: Vec<Hook>,
-    /// For example "disableAllHooks is set in ~/.claude/settings.json".
-    pub notes: Vec<String>,
-}
+pub use crate::model::Discovery;
 
 /// Events on which Claude Code evaluates a handler's `if` rule. On any other event a handler
 /// with `if` set doesn't run.

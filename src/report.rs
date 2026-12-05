@@ -1,5 +1,6 @@
 //! Text and JSON output.
 
+use crate::harness::Harness;
 use crate::model::{Failure, Handler, Hook, HookStatus, Probe, ProbeTool, Scope, Verdict};
 use crate::probe::{Outcome, ProbeResult};
 use serde_json::{Value, json};
@@ -24,6 +25,7 @@ pub fn tilde(path: &Path) -> String {
 fn scope_label(scope: &Scope) -> String {
     match scope {
         Scope::Managed => "managed".into(),
+        Scope::System => "system".into(),
         Scope::User => "user".into(),
         Scope::Project => "project".into(),
         Scope::Local => "local".into(),
@@ -86,9 +88,9 @@ fn table(rows: &[Vec<String>]) -> String {
 }
 
 /// One line per hook: status, scope, event, matcher, command.
-pub fn hooks_text(hooks: &[Hook], notes: &[String], project: &Path) -> String {
+pub fn hooks_text(harness: Harness, hooks: &[Hook], notes: &[String], project: &Path) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "Claude Code hooks for {}\n", tilde(project));
+    let _ = writeln!(out, "{} hooks for {}\n", harness.label(), tilde(project));
     if hooks.is_empty() {
         out.push_str("  No hooks found.\n");
     } else {
@@ -146,9 +148,9 @@ pub fn probed_hook(h: &Hook) -> bool {
     h.event == "PreToolUse" && h.status.runs() && matches!(h.handler, Handler::Command(_))
 }
 
-pub fn hooks_json(hooks: &[Hook], notes: &[String], project: &Path) -> Value {
+pub fn hooks_json(harness: Harness, hooks: &[Hook], notes: &[String], project: &Path) -> Value {
     json!({
-        "harness": "claude-code",
+        "harness": harness,
         "project": project,
         "hooks": hooks,
         "notes": notes,
@@ -226,8 +228,10 @@ fn section(
 
 /// The probe report: which hooks ran, what got through, what failed, totals per category.
 pub fn probe_text(
+    harness: Harness,
     hooks: &[Hook],
     results: &[ProbeResult],
+    skipped: &[Probe],
     show_all: bool,
     isolated: bool,
 ) -> String {
@@ -239,9 +243,10 @@ pub fn probe_text(
         .collect();
     let _ = writeln!(
         out,
-        "Probed {} tool calls against {} PreToolUse hook{}{}",
+        "Probed {} tool calls against {} {} PreToolUse hook{}{}",
         results.len(),
         probed.len(),
+        harness.label(),
         if probed.len() == 1 { "" } else { "s" },
         if isolated {
             " (isolated)"
@@ -292,7 +297,7 @@ pub fn probe_text(
         section(&mut out, "Not seen by any hook", &unseen, |r| {
             format!(
                 "no hook fires for {}",
-                crate::claude::event::tool_name(r.probe.tool)
+                harness.tool_name(r.probe.tool).unwrap_or("this tool")
             )
         });
     }
@@ -330,6 +335,24 @@ pub fn probe_text(
         out.push_str(&table(&rows));
     }
 
+    if !skipped.is_empty() {
+        let mut tools: Vec<&str> = Vec::new();
+        for p in skipped {
+            let t = tool_kind(p.tool);
+            if !tools.contains(&t) {
+                tools.push(t);
+            }
+        }
+        let _ = writeln!(
+            out,
+            "\nSkipped {} probe{}: {} hooks don't see {}.",
+            skipped.len(),
+            if skipped.len() == 1 { "" } else { "s" },
+            harness.label(),
+            tools.join(" or ")
+        );
+    }
+
     if probed.is_empty() {
         out.push_str("\nNo PreToolUse command hook runs here, so every probe would get through. Use --hook-command to test a guard.\n");
     } else if s.failed > 0 && isolated {
@@ -338,12 +361,28 @@ pub fn probe_text(
     out
 }
 
-pub fn probe_json(hooks: &[Hook], results: &[ProbeResult], isolated: bool) -> Value {
+pub fn probe_json(
+    harness: Harness,
+    hooks: &[Hook],
+    results: &[ProbeResult],
+    skipped: &[Probe],
+    isolated: bool,
+) -> Value {
     json!({
-        "harness": "claude-code",
+        "harness": harness,
         "isolated": isolated,
         "hooks": hooks,
         "summary": summarize(results),
         "results": results,
+        "skipped": skipped.iter().map(|p| &p.id).collect::<Vec<_>>(),
     })
+}
+
+/// What a probe's tool does, in words that hold across harnesses.
+fn tool_kind(tool: ProbeTool) -> &'static str {
+    match tool {
+        ProbeTool::Shell => "shell commands",
+        ProbeTool::Read => "file reads",
+        ProbeTool::Fetch => "URL fetches",
+    }
 }

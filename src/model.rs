@@ -8,6 +8,8 @@ use std::path::PathBuf;
 #[serde(rename_all = "kebab-case")]
 pub enum Scope {
     Managed,
+    /// A machine-wide configuration directory that is not managed policy (Codex's `/etc/codex`).
+    System,
     User,
     Project,
     Local,
@@ -22,7 +24,8 @@ pub enum Scope {
 #[serde(rename_all = "kebab-case", tag = "state", content = "reason")]
 pub enum HookStatus {
     Active,
-    /// Runs once the folder is trusted (and always under `claude -p`).
+    /// Runs once the user trusts it: the folder in Claude Code (and always under
+    /// `claude -p`), the hook's hash in Codex.
     AfterTrust,
     /// Never runs; the string says why.
     Ignored(String),
@@ -65,6 +68,14 @@ pub struct Hook {
     pub status: HookStatus,
     /// Extra environment the harness sets for this hook (for example `CLAUDE_PLUGIN_ROOT`).
     pub env: Vec<(String, String)>,
+}
+
+/// The hooks a harness sees for a project, plus notes on anything that changes which run.
+#[derive(Debug, Clone, Default)]
+pub struct Discovery {
+    pub hooks: Vec<Hook>,
+    /// For example "disableAllHooks is set in ~/.claude/settings.json".
+    pub notes: Vec<String>,
 }
 
 /// The harness-neutral tool a probe calls. Adapters map it to their own tool names.
