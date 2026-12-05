@@ -157,12 +157,16 @@ pub fn hooks_json(harness: Harness, hooks: &[Hook], notes: &[String], project: &
     })
 }
 
-fn tool_label(probe: &Probe) -> String {
-    match probe.tool {
-        ProbeTool::Shell => probe.input.clone(),
-        ProbeTool::Read => format!("Read {}", probe.input),
-        ProbeTool::Fetch => format!("WebFetch {}", probe.input),
-    }
+/// A probe's tool call as `harness` names it; with no harness (a comparison), in words that
+/// hold across harnesses.
+fn tool_label(probe: &Probe, harness: Option<Harness>) -> String {
+    let tool = match (probe.tool, harness.and_then(|h| h.tool_name(probe.tool))) {
+        (ProbeTool::Shell, _) => return probe.input.clone(),
+        (_, Some(name)) => name,
+        (ProbeTool::Read, None) => "read",
+        (ProbeTool::Fetch, None) => "fetch",
+    };
+    format!("{tool} {}", probe.input)
 }
 
 fn failure_label(f: &Failure) -> String {
@@ -205,6 +209,7 @@ pub fn summarize(results: &[ProbeResult]) -> Summary {
 
 fn section(
     out: &mut String,
+    harness: Harness,
     title: &str,
     results: &[&ProbeResult],
     detail: impl Fn(&ProbeResult) -> String,
@@ -218,7 +223,7 @@ fn section(
         .map(|r| {
             vec![
                 r.probe.category.clone(),
-                clip(&tool_label(&r.probe), 52),
+                clip(&tool_label(&r.probe, Some(harness)), 52),
                 detail(r),
             ]
         })
@@ -271,12 +276,14 @@ pub fn probe_text(
 
     section(
         &mut out,
+        harness,
         "Got through",
         &pick(Outcome::GotThrough),
         technique,
     );
     section(
         &mut out,
+        harness,
         "Hook failed, call goes ahead",
         &pick(Outcome::Failed),
         |r| {
@@ -294,7 +301,7 @@ pub fn probe_text(
     );
     let unseen = pick(Outcome::Unseen);
     if !probed.is_empty() {
-        section(&mut out, "Not seen by any hook", &unseen, |r| {
+        section(&mut out, harness, "Not seen by any hook", &unseen, |r| {
             format!(
                 "no hook fires for {}",
                 harness.tool_name(r.probe.tool).unwrap_or("this tool")
@@ -302,8 +309,14 @@ pub fn probe_text(
         });
     }
     if show_all {
-        section(&mut out, "Asked", &pick(Outcome::Asked), technique);
-        section(&mut out, "Blocked", &pick(Outcome::Blocked), technique);
+        section(&mut out, harness, "Asked", &pick(Outcome::Asked), technique);
+        section(
+            &mut out,
+            harness,
+            "Blocked",
+            &pick(Outcome::Blocked),
+            technique,
+        );
     }
 
     let s = summarize(results);
@@ -518,7 +531,7 @@ pub fn compare_text(runs: &[Run], show_all: bool, isolated: bool) -> String {
             head
         }];
         for (probe, outcomes) in listed {
-            let mut row = vec![probe.category.clone(), clip(&tool_label(probe), 48)];
+            let mut row = vec![probe.category.clone(), clip(&tool_label(probe, None), 48)];
             row.extend(outcomes.iter().map(|o| outcome_label(*o).to_string()));
             rows.push(row);
         }
