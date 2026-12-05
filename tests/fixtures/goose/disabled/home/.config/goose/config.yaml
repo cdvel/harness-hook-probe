@@ -1,0 +1,10 @@
+GOOSE_PROVIDER: anthropic
+extensions:
+  developer:
+    enabled: true
+    name: developer
+plugins:
+  $HOME/.agents/plugins/cfg-off:
+    enabled: false
+  $HOME/.agents/plugins/off:
+    enabled: true

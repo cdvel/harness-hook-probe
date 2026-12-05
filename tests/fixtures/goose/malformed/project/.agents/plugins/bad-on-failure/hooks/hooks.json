@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^shell$",
+        "hooks": [
+          { "command": "good.sh" },
+          { "command": "bad.sh", "on_failure": "deny" }
+        ]
+      }
+    ]
+  }
+}
