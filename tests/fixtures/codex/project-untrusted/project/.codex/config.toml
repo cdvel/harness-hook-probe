@@ -1,0 +1,6 @@
+[[hooks.PreToolUse]]
+matcher = "Bash"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "project-toml-guard.sh"

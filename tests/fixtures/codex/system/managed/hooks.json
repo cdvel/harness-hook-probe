@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "system-guard.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+[features]
+hooks = false
+
+[hooks.state."$HOME/.codex/hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:560511df39e8d7496758c5d875cd47d7362959d35da1b2a5fee8a7679a281f02"

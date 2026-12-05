@@ -1,0 +1,20 @@
+model = "gpt-6.2-sol"
+
+[hooks.state."$HOME/.codex/hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:69f1fba5159eb49da5107a3a5807b505e737ecbde32f2f9e28d3c3cd7d122911"
+[hooks.state."$HOME/.codex/hooks.json:pre_tool_use:0:2"]
+trusted_hash = "sha256:bb1d54d5cb02906414c756ac57907be84e61c418bf0a25a98595d49c58c630f2"
+[hooks.state."$HOME/.codex/hooks.json:pre_tool_use:0:3"]
+enabled = false
+trusted_hash = "sha256:075992f2b0c0d4589470fc25d57dd0ada87af4c6c44c987973f60f8248c945c7"
+[hooks.state."$HOME/.codex/hooks.json:post_tool_use:0:0"]
+trusted_hash = "sha256:cb43e8e679c0d26beb59f7548b77a8fa837cc601b44e6a1995758ef9a77309ca"
+[hooks.state."$HOME/.codex/config.toml:pre_tool_use:0:0"]
+trusted_hash = "sha256:f2de022f94d423860c1dbcabf690d7146d506a95a397efe81899fe458a97a299"
+
+[[hooks.PreToolUse]]
+matcher = "^Bash$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "toml-guard.sh"

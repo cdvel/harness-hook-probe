@@ -1,0 +1,25 @@
+[plugins."sample@test"]
+enabled = true
+
+[plugins."guard@team"]
+enabled = true
+
+[plugins."stale@team"]
+
+[plugins."off@team"]
+enabled = false
+
+[plugins."missing@team"]
+enabled = true
+
+# Declaration-only approvals from before content fingerprinting.
+[hooks.state."sample@test:hooks/hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:c9ee1aca1b5d8c72b99df6571c87d61350b09f7f4594ae30e7250a2027e9d76b"
+[hooks.state."sample@test:hooks/hooks.json:post_tool_use:0:0"]
+trusted_hash = "sha256:9eef43ad6f26b1f9b94f318a50445f8bb62c363da08152a2966b73d308bf42ba"
+[hooks.state."guard@team:config/guard-hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:b85b624130c8d5eae965d20e7eb9a6ef864eceff56b93abf4443ad1622f38c5e"
+trusted_content_hash = "sha256:ed4e55daa13b328ad6991936cafb9939884e8e1542e7b460af3afa92489ab1f8"
+[hooks.state."stale@team:hooks/hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:af5da9232207adcbd2b67d1c69532df20bec281ecb9f79de6e6ae3f1b4fe736d"
+trusted_content_hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"

@@ -1,0 +1,5 @@
+{
+  "name": "guard",
+  "version": "1.2.0",
+  "hooks": "./config/guard-hooks.json"
+}
