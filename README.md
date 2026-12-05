@@ -23,6 +23,18 @@ Use it to:
 
 ## Install
 
+Each [release](https://github.com/cdvel/harness-hook-probe/releases) has static binaries for Linux and macOS (x86_64 and arm64) with build attestations. With the GitHub CLI:
+
+```sh
+target=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, x86_64-apple-darwin, aarch64-apple-darwin
+gh release download --repo cdvel/harness-hook-probe --pattern "harness-hook-probe-$target.tar.gz"
+gh attestation verify "harness-hook-probe-$target.tar.gz" --repo cdvel/harness-hook-probe
+tar xzf "harness-hook-probe-$target.tar.gz"
+install -m 755 "harness-hook-probe-$target/harness-hook-probe" ~/.local/bin/
+```
+
+Or build it with Rust 1.85 or later:
+
 ```sh
 cargo install --locked --git https://github.com/cdvel/harness-hook-probe
 ```
