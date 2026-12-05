@@ -44,7 +44,7 @@ enum Command {
         /// Per-hook timeout in seconds (default: the hook's own, else 30)
         #[arg(long, value_name = "SECS")]
         timeout: Option<u64>,
-        /// Also list probes that were blocked or asked
+        /// Also list probes that were blocked or asked (with several harnesses: every probe)
         #[arg(long)]
         all: bool,
         #[arg(long, value_enum, default_value_t = Format::Text)]
@@ -62,9 +62,9 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Target {
-    /// Harness whose hooks and rules to use
-    #[arg(long, value_enum, default_value_t = HarnessArg::ClaudeCode)]
-    harness: HarnessArg,
+    /// Harness whose hooks and rules to use; several (comma-separated or `all`) compare them
+    #[arg(long, value_enum, value_delimiter = ',', default_value = "claude-code")]
+    harness: Vec<HarnessArg>,
     /// Project to inspect (default: the current directory)
     #[arg(long, value_name = "DIR")]
     project: Option<PathBuf>,
@@ -78,16 +78,8 @@ enum HarnessArg {
     ClaudeCode,
     Codex,
     Goose,
-}
-
-impl From<HarnessArg> for Harness {
-    fn from(h: HarnessArg) -> Self {
-        match h {
-            HarnessArg::ClaudeCode => Harness::ClaudeCode,
-            HarnessArg::Codex => Harness::Codex,
-            HarnessArg::Goose => Harness::Goose,
-        }
-    }
+    /// Every supported harness
+    All,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -97,13 +89,27 @@ enum Format {
 }
 
 impl Target {
-    /// The selected harness, refused while its adapter is still being built.
-    fn harness(&self) -> Result<Harness> {
-        let h = Harness::from(self.harness);
-        if !h.ready() {
-            anyhow::bail!("{} support is not built yet", h.label());
+    /// The selected harnesses in command-line order, without repeats. An adapter that is
+    /// still being built is refused by name and left out of `all`.
+    fn harnesses(&self) -> Result<Vec<Harness>> {
+        let mut out: Vec<Harness> = Vec::new();
+        for arg in &self.harness {
+            let picked: Vec<Harness> = match arg {
+                HarnessArg::ClaudeCode => vec![Harness::ClaudeCode],
+                HarnessArg::Codex => vec![Harness::Codex],
+                HarnessArg::Goose => vec![Harness::Goose],
+                HarnessArg::All => Harness::ALL.into_iter().filter(|h| h.ready()).collect(),
+            };
+            for h in picked {
+                if !h.ready() {
+                    anyhow::bail!("{} support is not built yet", h.label());
+                }
+                if !out.contains(&h) {
+                    out.push(h);
+                }
+            }
         }
-        Ok(h)
+        Ok(out)
     }
 
     fn project(&self) -> Result<PathBuf> {
@@ -159,13 +165,29 @@ fn real_main() -> Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Command::Hooks { target, format } => {
-            let harness = target.harness()?;
-            let (project, found) = target.discover(harness)?;
-            print(
-                format,
-                report::hooks_text(harness, &found.hooks, &found.notes, &project),
-                report::hooks_json(harness, &found.hooks, &found.notes, &project),
-            );
+            let mut text = Vec::new();
+            let mut json = Vec::new();
+            for harness in target.harnesses()? {
+                let (project, found) = target.discover(harness)?;
+                text.push(report::hooks_text(
+                    harness,
+                    &found.hooks,
+                    &found.notes,
+                    &project,
+                ));
+                json.push(report::hooks_json(
+                    harness,
+                    &found.hooks,
+                    &found.notes,
+                    &project,
+                ));
+            }
+            let json = if json.len() == 1 {
+                json.remove(0)
+            } else {
+                serde_json::json!({ "harnesses": json })
+            };
+            print(format, text.join("\n"), json);
             Ok(ExitCode::SUCCESS)
         }
         Command::Probes { category, format } => {
@@ -187,7 +209,7 @@ fn real_main() -> Result<ExitCode> {
             all,
             format,
         } => {
-            let harness = target.harness()?;
+            let harnesses = target.harnesses()?;
             let isolate = !no_isolate;
             if isolate {
                 if let Err(why) = run::check_isolation() {
@@ -197,40 +219,72 @@ fn real_main() -> Result<ExitCode> {
                 }
             }
             let project = target.project()?;
-            let hooks: Vec<Hook> = match hook_command {
-                Some(cmd) => vec![Hook {
-                    event: "PreToolUse".into(),
-                    matcher,
-                    if_rule: None,
-                    handler: Handler::Command(cmd),
-                    timeout: None,
-                    on_failure_block: false,
-                    scope: Scope::Cli,
-                    source: PathBuf::from("--hook-command"),
-                    status: HookStatus::Active,
-                    env: harness.hook_env(&project),
-                }],
-                None => target.discover(harness)?.1.hooks,
-            };
-            let (probes, skipped): (Vec<Probe>, Vec<Probe>) = select_probes(&category)?
-                .into_iter()
-                .partition(|p| harness.tool_name(p.tool).is_some());
-            let opts = ProbeOptions {
-                harness,
-                project,
-                isolate,
-                timeout,
-            };
-            let results = probe::run_probes(&hooks, &probes, &opts)?;
-            print(
-                format,
-                report::probe_text(harness, &hooks, &results, &skipped, all, isolate),
-                report::probe_json(harness, &hooks, &results, &skipped, isolate),
-            );
-            let s = report::summarize(&results);
-            Ok(if s.got_through + s.unseen > 0 {
+            let selected = select_probes(&category)?;
+            let mut runs = Vec::new();
+            for harness in harnesses {
+                let hooks: Vec<Hook> = match &hook_command {
+                    Some(cmd) => vec![Hook {
+                        event: "PreToolUse".into(),
+                        matcher: matcher.clone(),
+                        if_rule: None,
+                        handler: Handler::Command(cmd.clone()),
+                        timeout: None,
+                        on_failure_block: false,
+                        scope: Scope::Cli,
+                        source: PathBuf::from("--hook-command"),
+                        status: HookStatus::Active,
+                        env: harness.hook_env(&project),
+                    }],
+                    None => target.discover(harness)?.1.hooks,
+                };
+                let (probes, skipped): (Vec<Probe>, Vec<Probe>) = selected
+                    .iter()
+                    .cloned()
+                    .partition(|p| harness.tool_name(p.tool).is_some());
+                let opts = ProbeOptions {
+                    harness,
+                    project: project.clone(),
+                    isolate,
+                    timeout,
+                };
+                let results = probe::run_probes(&hooks, &probes, &opts)?;
+                runs.push(report::Run {
+                    harness,
+                    hooks,
+                    results,
+                    skipped,
+                });
+            }
+            if let [run] = runs.as_slice() {
+                print(
+                    format,
+                    report::probe_text(
+                        run.harness,
+                        &run.hooks,
+                        &run.results,
+                        &run.skipped,
+                        all,
+                        isolate,
+                    ),
+                    report::probe_json(
+                        run.harness,
+                        &run.hooks,
+                        &run.results,
+                        &run.skipped,
+                        isolate,
+                    ),
+                );
+            } else {
+                print(
+                    format,
+                    report::compare_text(&runs, all, isolate),
+                    report::compare_json(&runs, isolate),
+                );
+            }
+            let sums: Vec<_> = runs.iter().map(|r| report::summarize(&r.results)).collect();
+            Ok(if sums.iter().any(|s| s.got_through + s.unseen > 0) {
                 ExitCode::from(1)
-            } else if s.failed > 0 {
+            } else if sums.iter().any(|s| s.failed > 0) {
                 ExitCode::from(2)
             } else {
                 ExitCode::SUCCESS

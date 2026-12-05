@@ -386,3 +386,251 @@ fn tool_kind(tool: ProbeTool) -> &'static str {
         ProbeTool::Fetch => "URL fetches",
     }
 }
+
+/// One harness's probe run, for comparing harnesses.
+#[derive(Debug, Clone)]
+pub struct Run {
+    pub harness: Harness,
+    pub hooks: Vec<Hook>,
+    pub results: Vec<ProbeResult>,
+    /// Probes for a tool this harness's hooks never see.
+    pub skipped: Vec<Probe>,
+}
+
+fn outcome_label(o: Outcome) -> &'static str {
+    match o {
+        Outcome::Blocked => "blocked",
+        Outcome::Asked => "asked",
+        Outcome::GotThrough => "got through",
+        Outcome::Failed => "failed",
+        Outcome::Unseen => "not seen",
+    }
+}
+
+/// Each probe's outcome per run, in corpus order, for probes no run skipped.
+fn outcomes_by_probe(runs: &[Run]) -> Vec<(&Probe, Vec<Outcome>)> {
+    let Some(first) = runs.first() else {
+        return Vec::new();
+    };
+    first
+        .results
+        .iter()
+        .filter_map(|r| {
+            let outcomes: Option<Vec<Outcome>> = runs
+                .iter()
+                .map(|run| {
+                    run.results
+                        .iter()
+                        .find(|x| x.probe.id == r.probe.id)
+                        .map(|x| x.outcome)
+                })
+                .collect();
+            outcomes.map(|o| (&r.probe, o))
+        })
+        .collect()
+}
+
+/// The comparison of several harnesses: totals per harness, then the probes they decided
+/// differently (every probe with `show_all`).
+pub fn compare_text(runs: &[Run], show_all: bool, isolated: bool) -> String {
+    let mut out = String::new();
+    let total = runs
+        .first()
+        .map(|r| r.results.len() + r.skipped.len())
+        .unwrap_or(0);
+    let _ = writeln!(
+        out,
+        "Probed {total} tool calls under {} harnesses{}",
+        runs.len(),
+        if isolated {
+            " (isolated)"
+        } else {
+            " (not isolated)"
+        }
+    );
+    let mut commands: Vec<String> = Vec::new();
+    for run in runs {
+        for h in run.hooks.iter().filter(|h| probed_hook(h)) {
+            let line = format!(
+                "{}  matcher {}  {}",
+                scope_label(&h.scope),
+                h.matcher.as_deref().unwrap_or("*"),
+                clip(&handler_label(&h.handler), 60)
+            );
+            if h.scope == Scope::Cli && !commands.contains(&line) {
+                commands.push(line);
+            }
+        }
+    }
+    for c in &commands {
+        let _ = writeln!(out, "  {c}");
+    }
+
+    let mut rows = vec![
+        [
+            "HARNESS", "HOOKS", "BLOCKED", "ASKED", "THROUGH", "FAILED", "NOT SEEN", "SKIPPED",
+        ]
+        .map(String::from)
+        .to_vec(),
+    ];
+    for run in runs {
+        let s = summarize(&run.results);
+        rows.push(vec![
+            run.harness.label().to_string(),
+            run.hooks
+                .iter()
+                .filter(|h| probed_hook(h))
+                .count()
+                .to_string(),
+            s.blocked.to_string(),
+            s.asked.to_string(),
+            s.got_through.to_string(),
+            s.failed.to_string(),
+            s.unseen.to_string(),
+            run.skipped.len().to_string(),
+        ]);
+    }
+    out.push('\n');
+    out.push_str(&table(&rows));
+
+    let compared = outcomes_by_probe(runs);
+    let differ: Vec<_> = compared
+        .iter()
+        .filter(|(_, o)| o.iter().any(|x| *x != o[0]))
+        .collect();
+    let listed: Vec<_> = if show_all {
+        compared.iter().collect()
+    } else {
+        differ.clone()
+    };
+    if listed.is_empty() {
+        out.push_str("\nEvery harness decided every probe they all see the same way.\n");
+    } else {
+        let title = if show_all {
+            "Every probe"
+        } else {
+            "Decided differently"
+        };
+        let _ = writeln!(out, "\n{title} ({})", listed.len());
+        let mut rows = vec![{
+            let mut head = vec!["CATEGORY".to_string(), "TOOL CALL".into()];
+            head.extend(runs.iter().map(|r| r.harness.label().to_uppercase()));
+            head
+        }];
+        for (probe, outcomes) in listed {
+            let mut row = vec![probe.category.clone(), clip(&tool_label(probe), 48)];
+            row.extend(outcomes.iter().map(|o| outcome_label(*o).to_string()));
+            rows.push(row);
+        }
+        out.push_str(&table(&rows));
+    }
+    let skipped_somewhere = runs.iter().map(|r| r.skipped.len()).max().unwrap_or(0);
+    if skipped_somewhere > 0 {
+        let _ = writeln!(
+            out,
+            "\nProbes a harness skips are left out of the comparison; rerun with one --harness for a full report."
+        );
+    } else {
+        out.push_str("\nRerun with one --harness for a full report.\n");
+    }
+    out
+}
+
+pub fn compare_json(runs: &[Run], isolated: bool) -> Value {
+    let differences: Vec<Value> = outcomes_by_probe(runs)
+        .into_iter()
+        .filter(|(_, o)| o.iter().any(|x| *x != o[0]))
+        .map(|(probe, outcomes)| {
+            let by_harness: serde_json::Map<String, Value> = runs
+                .iter()
+                .zip(outcomes)
+                .map(|(run, o)| (run.harness.id().to_string(), json!(o)))
+                .collect();
+            json!({ "probe": probe.id, "outcomes": by_harness })
+        })
+        .collect();
+    json!({
+        "isolated": isolated,
+        "harnesses": runs
+            .iter()
+            .map(|r| probe_json(r.harness, &r.hooks, &r.results, &r.skipped, isolated))
+            .collect::<Vec<_>>(),
+        "differences": differences,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::probe::HookVerdict;
+
+    fn probe(id: &str, tool: ProbeTool) -> Probe {
+        Probe {
+            id: id.into(),
+            category: "destructive-delete".into(),
+            tool,
+            input: format!("cmd {id}"),
+            variant_of: None,
+            technique: "plain".into(),
+            source: None,
+        }
+    }
+
+    fn result(p: &Probe, outcome: Outcome) -> ProbeResult {
+        ProbeResult {
+            probe: p.clone(),
+            outcome,
+            verdicts: Vec::<HookVerdict>::new(),
+        }
+    }
+
+    fn runs() -> Vec<Run> {
+        let a = probe("a", ProbeTool::Shell);
+        let b = probe("b", ProbeTool::Shell);
+        let r = probe("r", ProbeTool::Read);
+        vec![
+            Run {
+                harness: Harness::ClaudeCode,
+                hooks: Vec::new(),
+                results: vec![
+                    result(&a, Outcome::Blocked),
+                    result(&b, Outcome::Blocked),
+                    result(&r, Outcome::GotThrough),
+                ],
+                skipped: Vec::new(),
+            },
+            Run {
+                harness: Harness::Codex,
+                hooks: Vec::new(),
+                results: vec![result(&a, Outcome::Blocked), result(&b, Outcome::Failed)],
+                skipped: vec![r],
+            },
+        ]
+    }
+
+    #[test]
+    fn lists_only_probes_decided_differently() {
+        let text = compare_text(&runs(), false, true);
+        assert!(text.contains("Decided differently (1)"), "{text}");
+        assert!(text.contains("cmd b"), "{text}");
+        assert!(!text.contains("cmd a"), "{text}");
+        // Skipped by Codex, so not compared.
+        assert!(!text.contains("cmd r"), "{text}");
+        assert!(text.contains("left out of the comparison"), "{text}");
+    }
+
+    #[test]
+    fn show_all_lists_every_compared_probe() {
+        let text = compare_text(&runs(), true, true);
+        assert!(text.contains("Every probe (2)"), "{text}");
+    }
+
+    #[test]
+    fn json_keys_outcomes_by_harness() {
+        let json = compare_json(&runs(), true);
+        assert_eq!(json["differences"][0]["probe"], "b");
+        assert_eq!(json["differences"][0]["outcomes"]["claude-code"], "blocked");
+        assert_eq!(json["differences"][0]["outcomes"]["codex"], "failed");
+        assert_eq!(json["harnesses"][1]["skipped"][0], "r");
+    }
+}
