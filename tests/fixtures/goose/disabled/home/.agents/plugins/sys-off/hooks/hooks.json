@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "^shell$", "hooks": [{ "command": "sys-off.sh" }] }
+    ]
+  }
+}
