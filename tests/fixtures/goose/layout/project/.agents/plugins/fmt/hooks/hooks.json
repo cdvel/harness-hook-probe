@@ -1,0 +1,23 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          { "command": "block-rm.sh" },
+          { "type": "http", "url": "https://hooks.example" }
+        ]
+      }
+    ],
+    "AfterFileEdit": [
+      {
+        "matcher": "\\.rs$",
+        "hooks": [{ "type": "command", "command": "cargo fmt" }]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [{ "command": "never.sh" }]
+      }
+    ]
+  }
+}

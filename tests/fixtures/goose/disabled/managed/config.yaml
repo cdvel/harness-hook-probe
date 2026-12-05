@@ -1,0 +1,3 @@
+plugins:
+  $HOME/.agents/plugins/sys-off:
+    enabled: false

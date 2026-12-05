@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "*", "hooks": [{ "command": "star.sh" }] },
+      { "matcher": ".*", "hooks": [{ "command": "dotstar.sh" }] }
+    ]
+  }
+}
