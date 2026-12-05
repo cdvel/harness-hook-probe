@@ -1,0 +1,5 @@
+[projects."$PROJECT"]
+trust_level = "trusted"
+
+[hooks.state."$PROJECT/.codex/hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:189c44a3d44b157e5a6b7ddd98d473af0e1937bc29e2384c4a5a8ed94e03df0a"

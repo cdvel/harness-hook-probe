@@ -1,0 +1,2 @@
+[hooks.state."$PROJECT/.codex/hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:eae1a9914a871b91f07ea599b534790a1480db02ca7a8c1ea1f22c36fe112aed"

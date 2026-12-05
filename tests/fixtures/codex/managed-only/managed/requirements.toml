@@ -1,0 +1,12 @@
+allow_managed_hooks_only = true
+
+[hooks]
+managed_dir = "/opt/codex/hooks"
+
+[[hooks.PreToolUse]]
+matcher = "Bash"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/opt/codex/hooks/guard.sh"
+onFailure = "block"

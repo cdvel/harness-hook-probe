@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${PLUGIN_ROOT}/bin/guard.sh --data ${PLUGIN_DATA}",
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "${PLUGIN_ROOT}/bin/unapproved.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
