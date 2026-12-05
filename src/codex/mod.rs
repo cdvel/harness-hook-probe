@@ -7,27 +7,33 @@
 //! with `sh -c`, which gives the same result unless the command relies on shell-specific
 //! syntax or on startup files. Codex passes its own environment and adds nothing for a
 //! hook outside a plugin; plugin hooks also get `PLUGIN_ROOT`, `CLAUDE_PLUGIN_ROOT`,
-//! `PLUGIN_DATA` and `CLAUDE_PLUGIN_DATA`, set per hook by discovery. A hook with
+//! `PLUGIN_DATA` and `CLAUDE_PLUGIN_DATA`, and `discover` sets those per hook. A hook with
 //! no `timeout` gets 600 seconds in Codex; the probe uses its own default.
 //!
 //! Source: `codex-rs/hooks/src/engine/command_runner.rs` (`run_command`),
 //! `codex-rs/core/src/session/mod.rs` (`build_hooks_config`) and
 //! `codex-rs/core/src/shell.rs` (`derive_exec_args`). Each module cites the rest.
 
+pub mod config;
 pub mod decision;
+pub mod discover;
 pub mod event;
+pub mod layers;
 pub mod matcher;
+pub mod plugins;
+mod sha256;
+pub mod trust;
 
 use crate::harness::DiscoverOptions;
 use crate::model::{Discovery, Hook, Probe, ProbeTool, RunOutput, Verdict};
 use serde_json::Value;
 use std::path::Path;
 
-/// False until discovery is built, so the command line refuses `--harness codex`.
-pub const READY: bool = false;
+pub const READY: bool = true;
 
-pub fn discover(_opts: &DiscoverOptions) -> anyhow::Result<Discovery> {
-    anyhow::bail!("Codex hook discovery is not built yet")
+/// Every hook Codex sees for `opts.project`.
+pub fn discover(opts: &DiscoverOptions) -> anyhow::Result<Discovery> {
+    discover::discover(opts)
 }
 
 /// Codex's name for a probe's tool in hook events and matchers, or `None` when no Codex
