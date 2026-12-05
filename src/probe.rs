@@ -53,6 +53,9 @@ pub struct HookVerdict {
     pub hook: usize,
     #[serde(flatten)]
     pub verdict: Verdict,
+    /// For a failed hook, the stderr line most likely to say why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
 }
 
 /// The result for one probe.
@@ -166,9 +169,15 @@ fn probe_one(hooks: &[Hook], probe: &Probe, opts: &Options, scratch: &Path) -> P
             scratch: &hook_scratch,
         };
         let out = run::run(&spec);
+        let verdict = claude::decision::decide(&out, hook.on_failure_block);
+        let stderr = match verdict {
+            Verdict::Failed { .. } => error_line(&out.stderr),
+            _ => None,
+        };
         verdicts.push(HookVerdict {
             hook: i,
-            verdict: claude::decision::decide(&out, hook.on_failure_block),
+            verdict,
+            stderr,
         });
     }
     ProbeResult {
@@ -176,6 +185,23 @@ fn probe_one(hooks: &[Hook], probe: &Probe, opts: &Options, scratch: &Path) -> P
         outcome: combine(&verdicts),
         verdicts,
     }
+}
+
+/// The stderr line most likely to say why a hook failed: the last one that mentions an
+/// error (Node and Python print the cause there, below or above a stack trace), else the
+/// last non-empty one (a shell's "No such file or directory").
+fn error_line(stderr: &str) -> Option<String> {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let line = lines
+        .iter()
+        .rev()
+        .find(|l| l.to_ascii_lowercase().contains("error"))
+        .or(lines.last())?;
+    Some(line.chars().take(300).collect())
 }
 
 /// A temporary directory removed on drop. tempfile is only a dev-dependency, so this keeps
@@ -214,7 +240,30 @@ mod tests {
     use crate::model::Failure;
 
     fn hv(verdict: Verdict) -> HookVerdict {
-        HookVerdict { hook: 0, verdict }
+        HookVerdict {
+            hook: 0,
+            verdict,
+            stderr: None,
+        }
+    }
+
+    #[test]
+    fn error_line_finds_the_cause() {
+        let node = "node:internal/modules/cjs/loader:1386\n  throw err;\n  ^\n\nError: Cannot find module '/tmp/g.js'\n    at Function._resolveFilename (node:internal/modules/cjs/loader:1383:15)\n{\n  code: 'MODULE_NOT_FOUND'\n}\n\nNode.js v22.20.0\n";
+        assert_eq!(
+            error_line(node).as_deref(),
+            Some("Error: Cannot find module '/tmp/g.js'")
+        );
+        let python = "Traceback (most recent call last):\n  File \"/x/g.py\", line 1, in <module>\n    import yaml\nModuleNotFoundError: No module named 'yaml'\n";
+        assert_eq!(
+            error_line(python).as_deref(),
+            Some("ModuleNotFoundError: No module named 'yaml'")
+        );
+        assert_eq!(
+            error_line("sh: line 1: /tmp/g.sh: No such file or directory\n").as_deref(),
+            Some("sh: line 1: /tmp/g.sh: No such file or directory")
+        );
+        assert_eq!(error_line(" \n\n"), None);
     }
 
     #[test]

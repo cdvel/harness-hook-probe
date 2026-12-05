@@ -278,7 +278,10 @@ pub fn probe_text(
             r.verdicts
                 .iter()
                 .find_map(|v| match &v.verdict {
-                    Verdict::Failed { failure, .. } => Some(failure_label(failure)),
+                    Verdict::Failed { failure, .. } => Some(match &v.stderr {
+                        Some(line) => format!("{}: {}", failure_label(failure), clip(line, 90)),
+                        None => failure_label(failure),
+                    }),
                     _ => None,
                 })
                 .unwrap_or_default()
@@ -330,7 +333,7 @@ pub fn probe_text(
     if probed.is_empty() {
         out.push_str("\nNo PreToolUse command hook runs here, so every probe would get through. Use --hook-command to test a guard.\n");
     } else if s.failed > 0 && isolated {
-        out.push_str("\nSome hooks failed inside the sandbox. A guard that needs the network or writes outside its scratch directory fails there; rerun with --no-isolate to compare.\n");
+        out.push_str("\nSome hooks failed inside the sandbox. A guard that needs the network, writes outside its scratch directory, or lives under /tmp (the sandbox gets an empty one) fails there; rerun with --no-isolate to compare.\n");
     }
     out
 }

@@ -62,9 +62,13 @@ fn json_deny_and_ask_are_read() {
 
 #[test]
 fn a_crashing_hook_is_a_failure_not_a_block() {
-    let (code, json) = probe(&hook("exit 1"));
+    let (code, json) = probe(&hook("echo 'Error: cannot load rules' >&2; exit 1"));
     assert_eq!(code, 2);
     assert_eq!(count(&json, "failed"), count(&json, "probes"));
+    assert_eq!(
+        json["results"][0]["verdicts"][0]["stderr"],
+        "Error: cannot load rules"
+    );
 }
 
 #[test]
