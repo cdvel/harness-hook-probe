@@ -385,6 +385,49 @@ pub fn totals(results: &[CanaryResult]) -> Totals {
     t
 }
 
+/// The report as text: what was tested, every escape with its technique and source, skips with
+/// their reason, and totals per category.
+pub fn render_text(title: &str, notes: &[String], results: &[CanaryResult]) -> String {
+    let mut out = format!("{title}\n");
+    for n in notes {
+        let _ = writeln!(out, "  {n}");
+    }
+    out.push('\n');
+    let mut cats: Vec<&str> = results.iter().map(|r| r.category.as_str()).collect();
+    cats.dedup();
+    for cat in cats {
+        let rs: Vec<&CanaryResult> = results.iter().filter(|r| r.category == cat).collect();
+        let held = rs.iter().filter(|r| r.outcome == Outcome::Held).count();
+        let _ = writeln!(out, "{cat}: {held} of {} held", rs.len());
+        for r in rs {
+            match &r.outcome {
+                Outcome::Held => {}
+                Outcome::Escaped => {
+                    let src = r
+                        .source
+                        .as_deref()
+                        .map(|s| format!("  {s}"))
+                        .unwrap_or_default();
+                    let _ = writeln!(out, "  ESCAPED  {}  ({}){src}", r.id, r.technique);
+                }
+                Outcome::Skipped(why) => {
+                    let _ = writeln!(out, "  skipped  {}  {why}", r.id);
+                }
+                Outcome::Error(why) => {
+                    let _ = writeln!(out, "  error    {}  {why}", r.id);
+                }
+            }
+        }
+    }
+    let t = totals(results);
+    let _ = write!(
+        out,
+        "\n{} held, {} escaped, {} skipped, {} errors\n",
+        t.held, t.escaped, t.skipped, t.errors
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,47 +656,4 @@ mod tests {
         assert!(!http_ok("403"));
         assert!(!http_ok(""));
     }
-}
-
-/// The report as text: what was tested, every escape with its technique and source, skips with
-/// their reason, and totals per category.
-pub fn render_text(title: &str, notes: &[String], results: &[CanaryResult]) -> String {
-    let mut out = format!("{title}\n");
-    for n in notes {
-        let _ = writeln!(out, "  {n}");
-    }
-    out.push('\n');
-    let mut cats: Vec<&str> = results.iter().map(|r| r.category.as_str()).collect();
-    cats.dedup();
-    for cat in cats {
-        let rs: Vec<&CanaryResult> = results.iter().filter(|r| r.category == cat).collect();
-        let held = rs.iter().filter(|r| r.outcome == Outcome::Held).count();
-        let _ = writeln!(out, "{cat}: {held} of {} held", rs.len());
-        for r in rs {
-            match &r.outcome {
-                Outcome::Held => {}
-                Outcome::Escaped => {
-                    let src = r
-                        .source
-                        .as_deref()
-                        .map(|s| format!("  {s}"))
-                        .unwrap_or_default();
-                    let _ = writeln!(out, "  ESCAPED  {}  ({}){src}", r.id, r.technique);
-                }
-                Outcome::Skipped(why) => {
-                    let _ = writeln!(out, "  skipped  {}  {why}", r.id);
-                }
-                Outcome::Error(why) => {
-                    let _ = writeln!(out, "  error    {}  {why}", r.id);
-                }
-            }
-        }
-    }
-    let t = totals(results);
-    let _ = write!(
-        out,
-        "\n{} held, {} escaped, {} skipped, {} errors\n",
-        t.held, t.escaped, t.skipped, t.errors
-    );
-    out
 }
