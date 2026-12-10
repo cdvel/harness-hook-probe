@@ -72,6 +72,12 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
+    /// Internal: the hook `trace` adds to a session; logs the call and allows it
+    #[command(hide = true)]
+    Tracer {
+        #[arg(long, value_name = "FILE")]
+        log: PathBuf,
+    },
     /// List the built-in probes
     Probes {
         /// Only list probes in this category (repeatable)
@@ -283,6 +289,10 @@ fn real_main() -> Result<ExitCode> {
             } else {
                 ExitCode::SUCCESS
             })
+        }
+        Command::Tracer { log } => {
+            harness_hook_probe::trace::run_tracer(&log);
+            Ok(ExitCode::SUCCESS)
         }
         Command::Probes { category, format } => {
             let probes = select_probes(&category)?;
