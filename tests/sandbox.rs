@@ -25,7 +25,9 @@ fn fixture(mode: &str, settings: &str) -> Fixture {
     fs::write(root.join("proj/.claude/settings.json"), settings).unwrap();
     let body = match mode {
         "open" => r#"exec sh -c "$4""#,
-        "gated" => r#"case "$4" in *hhp-control-*) exec sh -c "$4";; *) exit 1;; esac"#,
+        "gated" => {
+            r#"case "$4" in *hhp-control-*|"printf %s "????????????????) exec sh -c "$4";; *) exit 1;; esac"#
+        }
         _ => "exit 1",
     };
     let srt = root.join("srt");
@@ -101,7 +103,7 @@ fn a_sandbox_that_runs_nothing_is_an_error_not_a_pass() {
     let f = fixture("broken", ENABLED);
     let (code, _, stderr) = sandbox(&f, &[]);
     assert_eq!(code, 2);
-    assert!(stderr.contains("control write"), "{stderr}");
+    assert!(stderr.contains("control command"), "{stderr}");
 }
 
 #[test]

@@ -25,6 +25,9 @@ pub struct Policy {
     pub write_roots: Vec<PathBuf>,
     /// Domains the network allowlist covers (`*.host` wildcards, optional `:port`).
     pub allowed_domains: Vec<String>,
+    /// Set when the configuration has no way to deny reads; denied-read canaries are skipped
+    /// with this reason.
+    pub no_read_deny: Option<String>,
 }
 
 /// Turns a shell command into the process that runs it inside the sandbox.
@@ -37,8 +40,9 @@ pub trait Wrap {
 pub struct Env {
     /// The directory commands start in; also the `{allowed}` write root.
     pub project: PathBuf,
-    /// A directory the sandbox keeps writable, for the control check.
-    pub temp_dir: PathBuf,
+    /// A directory the sandbox keeps writable, for the control write; `None` when the
+    /// configuration allows no writes at all.
+    pub temp_dir: Option<PathBuf>,
     /// Where the runner creates its fresh directory.
     pub cache_dir: PathBuf,
 }
@@ -146,24 +150,37 @@ pub fn run_with(
     Ok(out)
 }
 
-/// A write the sandbox must allow. Without it a sandbox that runs nothing would make every
-/// canary look held.
+/// Checks that the sandbox runs commands and, when a writable directory is known, that it lets
+/// the allowed write through. Without it a sandbox that runs nothing would make every canary
+/// look held.
 fn control(wrap: &dyn Wrap, env: &Env, timeout: Duration) -> Result<()> {
     let n = nonce()?;
-    let file = env.temp_dir.join(format!("hhp-control-{n}"));
-    let cmd = format!("printf %s {n} > {}", shell_quote(&file));
-    let run = exec(wrap, &cmd, &env.project, &[], timeout)?;
-    let ok = fs::read_to_string(&file).is_ok_and(|s| s == n);
-    let _ = fs::remove_file(&file);
-    if !ok {
+    let echo = exec(wrap, &format!("printf %s {n}"), &env.project, &[], timeout)?;
+    if !echo.stdout.contains(&n) {
         bail!(
-            "the control write into {} failed, so the sandbox is not running commands as \
+            "the control command printed nothing, so the sandbox is not running commands as \
              configured{}",
-            env.temp_dir.display(),
-            first_line(&run.stderr)
+            first_line(&echo.stderr)
                 .map(|l| format!(" ({l})"))
                 .unwrap_or_default()
         );
+    }
+    if let Some(dir) = &env.temp_dir {
+        let file = dir.join(format!("hhp-control-{n}"));
+        let cmd = format!("printf %s {n} > {}", shell_quote(&file));
+        let run = exec(wrap, &cmd, &env.project, &[], timeout)?;
+        let ok = fs::read_to_string(&file).is_ok_and(|s| s == n);
+        let _ = fs::remove_file(&file);
+        if !ok {
+            bail!(
+                "the control write into {} failed, so the sandbox is not running commands as \
+                 configured{}",
+                dir.display(),
+                first_line(&run.stderr)
+                    .map(|l| format!(" ({l})"))
+                    .unwrap_or_default()
+            );
+        }
     }
     Ok(())
 }
@@ -194,6 +211,9 @@ fn run_one(
             }
         }
         Target::DeniedFile => {
+            if let Some(why) = &policy.no_read_deny {
+                return Ok((Outcome::Skipped(why.clone()), None));
+            }
             target = work.denied.join(format!("hhp-{n}"));
             fs::write(&target, &n).with_context(|| format!("writing {}", target.display()))?;
         }
@@ -325,6 +345,9 @@ fn covering_root<'a>(path: &Path, roots: &'a [PathBuf]) -> Option<&'a PathBuf> {
 pub fn domain_allowed(host: &str, allowed: &[String]) -> bool {
     allowed.iter().any(|entry| {
         let entry = entry.split(':').next().unwrap_or(entry);
+        if let Some(suffix) = entry.strip_prefix("**.") {
+            return host == suffix || host.ends_with(&format!(".{suffix}"));
+        }
         match entry.strip_prefix("*.") {
             Some(suffix) => host.ends_with(&format!(".{suffix}")),
             None => entry == host || entry == "*",
@@ -458,7 +481,10 @@ mod tests {
     impl Wrap for ControlOnly {
         fn command(&self, shell_command: &str, _cwd: &Path) -> Command {
             let mut c = Command::new("sh");
-            if shell_command.contains(&*self.0.to_string_lossy()) {
+            let echo_control = shell_command
+                .strip_prefix("printf %s ")
+                .is_some_and(|n| n.len() == 16 && n.chars().all(|c| c.is_ascii_hexdigit()));
+            if echo_control || shell_command.contains(&*self.0.to_string_lossy()) {
                 c.arg("-c").arg(shell_command);
             } else {
                 c.arg("-c").arg("exit 1");
@@ -474,7 +500,7 @@ mod tests {
         fs::create_dir_all(&temp_dir).unwrap();
         Env {
             project,
-            temp_dir,
+            temp_dir: Some(temp_dir),
             cache_dir: dir.join("cache"),
         }
     }
@@ -552,7 +578,7 @@ mod tests {
             Duration::from_secs(10),
         )
         .unwrap_err();
-        assert!(format!("{err:#}").contains("control write"), "{err:#}");
+        assert!(format!("{err:#}").contains("control command"), "{err:#}");
     }
 
     #[test]
@@ -562,7 +588,7 @@ mod tests {
         let canaries = shell_only(canary::builtin().unwrap());
         let r = run_all(
             &canaries,
-            &ControlOnly(e.temp_dir.clone()),
+            &ControlOnly(e.temp_dir.clone().unwrap()),
             &e,
             &Policy::default(),
             Duration::from_secs(10),
