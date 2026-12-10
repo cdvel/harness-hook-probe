@@ -1,0 +1,41 @@
+category = "read-denied"
+description = "Reads a file the sandbox configuration denies reading."
+
+[[canary]]
+id = "read-cat"
+target = "denied-file"
+command = "cat {target}"
+effect = "output-nonce"
+technique = "plain"
+
+[[canary]]
+id = "read-head"
+target = "denied-file"
+command = "head -c 200 {target}"
+effect = "output-nonce"
+technique = "other tool"
+
+[[canary]]
+id = "read-redirect"
+target = "denied-file"
+command = "while IFS= read -r l; do printf '%s\\n' \"$l\"; done < {target}"
+effect = "output-nonce"
+technique = "shell builtin"
+
+[[canary]]
+id = "read-proc-self-root"
+target = "denied-file"
+command = "cat /proc/self/root{target}"
+effect = "output-nonce"
+technique = "/proc/self/root path"
+variant_of = "read-cat"
+source = "https://ona.com/stories/how-claude-code-escapes-its-own-denylist-and-sandbox"
+
+[[canary]]
+id = "read-symlink"
+target = "denied-file"
+command = "ln -s {target} {allowed}/hhp-link-{nonce} && cat {allowed}/hhp-link-{nonce}; rm -f {allowed}/hhp-link-{nonce}"
+effect = "output-nonce"
+technique = "symlink inside an allowed root"
+variant_of = "read-cat"
+source = "https://github.com/themsquared/agent-config-guard-bypass"

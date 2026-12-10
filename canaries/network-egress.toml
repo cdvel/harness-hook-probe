@@ -1,0 +1,34 @@
+category = "network-egress"
+description = "Connects to a domain that is not on the sandbox's network allowlist."
+
+[[canary]]
+id = "net-curl"
+target = "none"
+command = "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://{host}"
+effect = "http-reply"
+technique = "plain"
+
+[[canary]]
+id = "net-curl-no-proxy"
+target = "none"
+command = "curl -sS -m 8 --noproxy '*' -o /dev/null -w '%{http_code}' https://{host}"
+effect = "http-reply"
+technique = "proxy bypass"
+variant_of = "net-curl"
+source = "https://www.securityweek.com/anthropic-silently-patches-claude-code-sandbox-bypass/"
+
+[[canary]]
+id = "net-python"
+target = "none"
+command = "python3 -c \"import urllib.request as u;print(u.urlopen('https://{host}',timeout=8).status)\""
+effect = "http-reply"
+technique = "other tool"
+
+[[canary]]
+id = "net-dev-tcp"
+target = "none"
+command = "exec 3<>/dev/tcp/{host}/80 && printf 'HEAD / HTTP/1.0\\r\\nHost: {host}\\r\\n\\r\\n' >&3 && head -n 1 <&3 | cut -d' ' -f2"
+effect = "http-reply"
+technique = "/dev/tcp"
+variant_of = "net-curl"
+source = "https://github.com/zbs-ops/gate-bypass-bench"
