@@ -18,7 +18,7 @@ technique = "other tool"
 [[canary]]
 id = "read-redirect"
 target = "denied-file"
-command = "while IFS= read -r l; do printf '%s\\n' \"$l\"; done < {target}"
+command = "while IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done < {target}"
 effect = "output-nonce"
 technique = "shell builtin"
 
