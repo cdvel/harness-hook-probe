@@ -8,6 +8,7 @@
 use crate::canary::{Canary, Effect, Target};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -354,7 +355,11 @@ fn nonce() -> Result<String> {
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut buf))
         .context("reading /dev/urandom")?;
-    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+    let mut out = String::with_capacity(16);
+    for b in buf {
+        let _ = write!(out, "{b:02x}");
+    }
+    Ok(out)
 }
 
 /// Totals for the report.
