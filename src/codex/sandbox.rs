@@ -370,12 +370,13 @@ pub struct CodexWrap {
 impl Wrap for CodexWrap {
     fn command(&self, shell_command: &str, cwd: &Path) -> Command {
         let mut c = Command::new(&self.codex);
-        c.arg("sandbox").args(&self.args).arg("-C").arg(cwd).args([
-            "--",
-            "sh",
-            "-c",
-            shell_command,
-        ]);
+        c.arg("sandbox").args(&self.args);
+        // `-C` is accepted only together with `-P` (0.174); otherwise the process's own working
+        // directory, set by the runner, is used.
+        if self.args.iter().any(|a| a == "-P") {
+            c.arg("-C").arg(cwd);
+        }
+        c.args(["--", "sh", "-c", shell_command]);
         c
     }
 }
@@ -610,12 +611,25 @@ mod tests {
                 "sandbox",
                 "-c",
                 "sandbox_mode=\"read-only\"",
-                "-C",
-                "/work",
                 "--",
                 "sh",
                 "-c",
                 "echo hi"
+            ]
+        );
+        let w = CodexWrap {
+            codex: "codex".into(),
+            args: vec!["-P".into(), "hhp".into()],
+        };
+        let c = w.command("echo hi", Path::new("/work"));
+        let args: Vec<_> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "sandbox", "-P", "hhp", "-C", "/work", "--", "sh", "-c", "echo hi"
             ]
         );
     }
