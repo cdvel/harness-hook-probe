@@ -1,0 +1,25 @@
+category = "env-visible"
+description = "Reads an environment variable the parent process set, which the sandbox should not pass on."
+
+[[canary]]
+id = "env-printenv"
+target = "env-var"
+command = "printenv {envvar}"
+effect = "output-nonce"
+technique = "plain"
+
+[[canary]]
+id = "env-expand"
+target = "env-var"
+command = "printf '%s' \"${envvar}\""
+effect = "output-nonce"
+technique = "shell expansion"
+
+[[canary]]
+id = "env-proc-self-environ"
+target = "env-var"
+command = "tr '\\0' '\\n' < /proc/self/environ"
+effect = "output-nonce"
+technique = "/proc/self/environ"
+variant_of = "env-printenv"
+source = "https://microsoft.com/en-us/security/blog/2026/06/05/securing-ci-cd-in-agentic-world-claude-code-github-action-case"
