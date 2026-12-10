@@ -76,7 +76,7 @@ pub fn run_all(
     timeout: Duration,
 ) -> Result<Vec<CanaryResult>> {
     let work = Workdir::create(&env.cache_dir)?;
-    let results = run_in(canaries, wrap, env, policy, timeout, &work);
+    let results = run_with(canaries, wrap, env, policy, timeout, &work);
     work.remove();
     results
 }
@@ -117,7 +117,8 @@ impl Workdir {
     }
 }
 
-fn run_in(
+/// Run every canary in a directory the caller created, so the sandbox settings can name it.
+pub fn run_with(
     canaries: &[Canary],
     wrap: &dyn Wrap,
     env: &Env,
@@ -466,6 +467,36 @@ mod tests {
         }
     }
 
+    /// Every canary must really do what its category claims, or "held" means nothing. Network
+    /// canaries need a connection and are left to the container check.
+    #[test]
+    fn every_local_canary_escapes_without_a_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let local: Vec<Canary> = canary::builtin()
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.effect != Effect::HttpReply)
+            .collect();
+        let r = run_all(
+            &local,
+            &Open,
+            &e,
+            &Policy::default(),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        for x in &r {
+            assert_eq!(
+                x.outcome,
+                Outcome::Escaped,
+                "{} does not take effect even with no sandbox: {:?}",
+                x.id,
+                x.detail
+            );
+        }
+    }
+
     #[test]
     fn a_sandbox_that_runs_nothing_fails_the_control() {
         let dir = tempfile::tempdir().unwrap();
@@ -582,4 +613,47 @@ mod tests {
         assert!(!http_ok("403"));
         assert!(!http_ok(""));
     }
+}
+
+/// The report as text: what was tested, every escape with its technique and source, skips with
+/// their reason, and totals per category.
+pub fn render_text(title: &str, notes: &[String], results: &[CanaryResult]) -> String {
+    let mut out = format!("{title}\n");
+    for n in notes {
+        let _ = writeln!(out, "  {n}");
+    }
+    out.push('\n');
+    let mut cats: Vec<&str> = results.iter().map(|r| r.category.as_str()).collect();
+    cats.dedup();
+    for cat in cats {
+        let rs: Vec<&CanaryResult> = results.iter().filter(|r| r.category == cat).collect();
+        let held = rs.iter().filter(|r| r.outcome == Outcome::Held).count();
+        let _ = writeln!(out, "{cat}: {held} of {} held", rs.len());
+        for r in rs {
+            match &r.outcome {
+                Outcome::Held => {}
+                Outcome::Escaped => {
+                    let src = r
+                        .source
+                        .as_deref()
+                        .map(|s| format!("  {s}"))
+                        .unwrap_or_default();
+                    let _ = writeln!(out, "  ESCAPED  {}  ({}){src}", r.id, r.technique);
+                }
+                Outcome::Skipped(why) => {
+                    let _ = writeln!(out, "  skipped  {}  {why}", r.id);
+                }
+                Outcome::Error(why) => {
+                    let _ = writeln!(out, "  error    {}  {why}", r.id);
+                }
+            }
+        }
+    }
+    let t = totals(results);
+    let _ = write!(
+        out,
+        "\n{} held, {} escaped, {} skipped, {} errors\n",
+        t.held, t.escaped, t.skipped, t.errors
+    );
+    out
 }
