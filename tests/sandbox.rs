@@ -126,3 +126,136 @@ fn a_network_allowlist_covering_the_test_domain_skips_the_network_canaries() {
     assert_eq!(code, 0);
     assert_eq!(json["totals"]["skipped"], 4);
 }
+
+// ---- Codex: a fake `codex` and a fixture CODEX_HOME ----
+
+struct CodexFixture {
+    dir: tempfile::TempDir,
+    codex: PathBuf,
+}
+
+/// `mode` is `open` (runs every command) or `gated` (runs only the control commands). The fake
+/// logs the arguments of every `sandbox` call to `args.log`.
+fn codex_fixture(mode: &str, config: &str) -> CodexFixture {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for d in ["proj", "codexhome", "tmp", "cache", "managed"] {
+        fs::create_dir_all(root.join(d)).unwrap();
+    }
+    fs::write(root.join("codexhome/config.toml"), config).unwrap();
+    let run = match mode {
+        "open" => r#"exec "$@""#.to_string(),
+        _ => r#"case "$*" in *hhp-control-*|*"printf %s "????????????????) exec "$@";; *) exit 1;; esac"#
+            .to_string(),
+    };
+    let log = root.join("args.log");
+    let codex = root.join("codex");
+    fs::write(
+        &codex,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = \"--version\" ] && {{ echo codex-cli 0.174.0; exit 0; }}\n\
+             printf '%s\\n' \"$*\" >> '{}'\nshift\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\n{run}\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    CodexFixture { dir, codex }
+}
+
+fn sandbox_codex(f: &CodexFixture, extra: &[&str]) -> (i32, Value, String) {
+    let root = f.dir.path();
+    let out = Command::new(env!("CARGO_BIN_EXE_harness-hook-probe"))
+        .args(["sandbox", "--harness", "codex"])
+        .arg("--project")
+        .arg(root.join("proj"))
+        .arg("--managed-dir")
+        .arg(root.join("managed"))
+        .arg("--codex")
+        .arg(&f.codex)
+        .args(["--format", "json"])
+        .args(extra)
+        .env("HOME", root)
+        .env("CODEX_HOME", root.join("codexhome"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("TMPDIR", root.join("tmp"))
+        .output()
+        .expect("run harness-hook-probe");
+    let json = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    (
+        out.status.code().unwrap_or(-1),
+        json,
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The fixture directory is under /tmp, which workspace-write makes writable; excluding the temp
+/// directories keeps the runner's target outside every writable root.
+const LEGACY: &str = "sandbox_mode = \"workspace-write\"\n[sandbox_workspace_write]\n\
+                      exclude_slash_tmp = true\nexclude_tmpdir_env_var = true\n";
+
+#[test]
+fn codex_legacy_settings_skip_the_read_denied_canaries() {
+    let f = codex_fixture("gated", LEGACY);
+    let (code, json, _) = sandbox_codex(&f, &[]);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["totals"]["held"], 13);
+    assert_eq!(json["totals"]["skipped"], 5);
+    assert_eq!(json["totals"]["escaped"], 0);
+}
+
+#[test]
+fn codex_open_sandbox_reports_escapes() {
+    let f = codex_fixture("open", LEGACY);
+    let (code, json, _) = sandbox_codex(&f, &["--category", "env-visible"]);
+    assert_eq!(code, 1);
+    assert_eq!(json["totals"]["escaped"], 3);
+}
+
+#[test]
+fn codex_settings_reach_codex_as_overrides() {
+    let f = codex_fixture(
+        "gated",
+        "sandbox_mode = \"workspace-write\"\n[sandbox_workspace_write]\nnetwork_access = false\n",
+    );
+    sandbox_codex(&f, &["--category", "env-visible"]);
+    let log = fs::read_to_string(f.dir.path().join("args.log")).unwrap();
+    assert!(log.contains("-c sandbox_mode=\"workspace-write\""), "{log}");
+    assert!(
+        log.contains("-c sandbox_workspace_write.network_access=false"),
+        "{log}"
+    );
+    assert!(!log.contains(" -C "), "-C needs -P: {log}");
+}
+
+#[test]
+fn codex_profiles_get_a_derived_deny_profile() {
+    let f = codex_fixture(
+        "gated",
+        "default_permissions = \"dev\"\n[permissions.dev]\nextends = \":read-only\"\n\
+         [permissions.dev.filesystem.\":workspace_roots\"]\n\".\" = \"write\"\n",
+    );
+    let (code, json, _) = sandbox_codex(&f, &[]);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["totals"]["skipped"], 0, "profiles can deny reads");
+    let log = fs::read_to_string(f.dir.path().join("args.log")).unwrap();
+    assert!(log.contains("permissions.hhp.extends=\"dev\""), "{log}");
+    assert!(log.contains("permissions.hhp.filesystem={\""), "{log}");
+    assert!(log.contains("-P hhp -C "), "{log}");
+}
+
+#[test]
+fn codex_full_access_is_not_tested() {
+    let f = codex_fixture("open", "sandbox_mode = \"danger-full-access\"\n");
+    let (code, _, stderr) = sandbox_codex(&f, &[]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("without a sandbox"), "{stderr}");
+}
+
+#[test]
+fn sandbox_takes_one_harness_at_a_time() {
+    let f = codex_fixture("open", LEGACY);
+    let (code, _, stderr) = sandbox_codex(&f, &["--harness", "claude-code"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("one harness at a time"), "{stderr}");
+}
