@@ -352,3 +352,133 @@ mod tests {
         );
     }
 }
+
+/// Options for `sandbox` against Claude Code.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// The `srt` executable.
+    pub srt: PathBuf,
+    /// Test even when `sandbox.enabled` is not true.
+    pub assume_enabled: bool,
+    /// Only run canaries in these categories; empty means all.
+    pub categories: Vec<String>,
+    pub timeout: std::time::Duration,
+}
+
+/// What a run produced.
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub settings: SandboxSettings,
+    pub srt_version: String,
+    pub notes: Vec<String>,
+    pub results: Vec<crate::sandbox::CanaryResult>,
+}
+
+/// Wraps a command in `srt` with the translated settings.
+pub struct SrtWrap {
+    pub srt: PathBuf,
+    pub settings: PathBuf,
+}
+
+impl crate::sandbox::Wrap for SrtWrap {
+    fn command(&self, shell_command: &str, _cwd: &Path) -> std::process::Command {
+        let mut c = std::process::Command::new(&self.srt);
+        c.arg("-s").arg(&self.settings).arg("-c").arg(shell_command);
+        c
+    }
+}
+
+/// Test the sandbox Claude Code is configured with for `paths.project`.
+pub fn test(paths: &Paths, opts: &Options) -> anyhow::Result<Report> {
+    use anyhow::{Context, bail};
+    let settings = read(paths);
+    if !settings.enabled && !opts.assume_enabled {
+        bail!(
+            "sandbox.enabled is not true in any settings scope, so Claude Code runs commands \
+             without a sandbox and there is nothing to test; pass --assume-enabled to test the \
+             translated settings anyway"
+        );
+    }
+    let version = std::process::Command::new(&opts.srt)
+        .arg("--version")
+        .output()
+        .with_context(|| {
+            format!(
+                "running {} (install it with: npm install -g @anthropic-ai/sandbox-runtime)",
+                opts.srt.display()
+            )
+        })?;
+    let srt_version = String::from_utf8_lossy(&version.stdout).trim().to_string();
+
+    let mut canaries = crate::canary::builtin()?;
+    if !opts.categories.is_empty() {
+        canaries.retain(|c| opts.categories.contains(&c.category));
+        if canaries.is_empty() {
+            bail!("no canaries in the categories {:?}", opts.categories);
+        }
+    }
+
+    let cache_dir = match std::env::var_os("XDG_CACHE_HOME") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => paths.home.join(".cache"),
+    };
+    let temp_dir = std::env::temp_dir();
+    let work = crate::sandbox::Workdir::create(&cache_dir)?;
+    let result = (|| {
+        let extras = SrtExtras {
+            temp_dir: Some(temp_dir.clone()),
+            deny_read: vec![work.denied.clone()],
+        };
+        let srt_settings = settings.to_srt(&paths.project, &paths.home, &extras);
+        let settings_path = work.root.join("srt-settings.json");
+        std::fs::write(&settings_path, serde_json::to_vec_pretty(&srt_settings)?)
+            .with_context(|| format!("writing {}", settings_path.display()))?;
+        let mut write_roots = vec![paths.project.clone(), temp_dir.clone()];
+        write_roots.extend(settings.allow_write.iter().cloned());
+        let policy = crate::sandbox::Policy {
+            write_roots,
+            allowed_domains: settings.allowed_domains.clone(),
+        };
+        let env = crate::sandbox::Env {
+            project: paths.project.clone(),
+            temp_dir,
+            cache_dir: cache_dir.clone(),
+        };
+        let wrap = SrtWrap {
+            srt: opts.srt.clone(),
+            settings: settings_path,
+        };
+        crate::sandbox::run_with(&canaries, &wrap, &env, &policy, opts.timeout, &work)
+    })();
+    work.remove();
+    let mut notes = vec![format!(
+        "settings: {}",
+        if settings.sources.is_empty() {
+            "none with a sandbox key".to_string()
+        } else {
+            settings
+                .sources
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    )];
+    notes.push(format!(
+        "tested with srt {srt_version} using settings translated from sandbox.*"
+    ));
+    if settings.allow_unsandboxed_commands {
+        notes.push("allowUnsandboxedCommands is true: Claude Code may retry a failed command outside the sandbox".into());
+    }
+    if settings.filesystem_disabled {
+        notes.push(
+            "sandbox.filesystem.disabled is true: read and write rules are not enforced".into(),
+        );
+    }
+    Ok(Report {
+        settings,
+        srt_version,
+        notes,
+        results: result?,
+    })
+}

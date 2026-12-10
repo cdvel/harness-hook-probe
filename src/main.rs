@@ -50,6 +50,25 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
+    /// Run harmless canaries inside the harness sandbox and report which ones escaped
+    Sandbox {
+        #[command(flatten)]
+        target: Target,
+        /// The srt executable (Claude Code's sandbox runtime)
+        #[arg(long, value_name = "PATH", default_value = "srt")]
+        srt: PathBuf,
+        /// Test the translated settings even when sandbox.enabled is not true
+        #[arg(long)]
+        assume_enabled: bool,
+        /// Only run canaries in this category (repeatable)
+        #[arg(long, value_name = "NAME")]
+        category: Vec<String>,
+        /// Per-canary timeout in seconds
+        #[arg(long, value_name = "SECS", default_value_t = 20)]
+        timeout: u64,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
     /// List the built-in probes
     Probes {
         /// Only list probes in this category (repeatable)
@@ -189,6 +208,54 @@ fn real_main() -> Result<ExitCode> {
             };
             print(format, text.join("\n"), json);
             Ok(ExitCode::SUCCESS)
+        }
+        Command::Sandbox {
+            target,
+            srt,
+            assume_enabled,
+            category,
+            timeout,
+            format,
+        } => {
+            let harnesses = target.harnesses()?;
+            if harnesses != [Harness::ClaudeCode] {
+                anyhow::bail!("sandbox supports only --harness claude-code so far");
+            }
+            let project = target.project()?;
+            let paths = harness_hook_probe::claude::paths::Paths::new(
+                &project,
+                None,
+                None,
+                target.managed_dir.clone(),
+            )?;
+            let opts = harness_hook_probe::claude::sandbox::Options {
+                srt,
+                assume_enabled,
+                categories: category,
+                timeout: std::time::Duration::from_secs(timeout),
+            };
+            let rep = harness_hook_probe::claude::sandbox::test(&paths, &opts)?;
+            let title = format!("claude-code sandbox, project {}", project.display());
+            print(
+                format,
+                harness_hook_probe::sandbox::render_text(&title, &rep.notes, &rep.results),
+                serde_json::json!({
+                    "harness": "claude-code",
+                    "project": project,
+                    "notes": rep.notes,
+                    "settings": rep.settings,
+                    "totals": harness_hook_probe::sandbox::totals(&rep.results),
+                    "results": rep.results,
+                }),
+            );
+            let t = harness_hook_probe::sandbox::totals(&rep.results);
+            Ok(if t.escaped > 0 {
+                ExitCode::from(1)
+            } else if t.errors > 0 {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            })
         }
         Command::Probes { category, format } => {
             let probes = select_probes(&category)?;
