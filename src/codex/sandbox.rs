@@ -361,7 +361,7 @@ fn profile(cfg: &Toml, name: &str, cwd: &Path, home: &Path, mut notes: Vec<Strin
     }
 }
 
-/// Runs a command as `codex sandbox <args> -C <cwd> -- sh -c <command>`.
+/// Runs a command as `codex sandbox <args> [-C <cwd>] -- sh -c <command>`.
 pub struct CodexWrap {
     pub codex: PathBuf,
     pub args: Vec<String>,
