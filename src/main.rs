@@ -57,6 +57,9 @@ enum Command {
         /// The srt executable (Claude Code's sandbox runtime)
         #[arg(long, value_name = "PATH", default_value = "srt")]
         srt: PathBuf,
+        /// The codex executable (0.174 or later)
+        #[arg(long, value_name = "PATH", default_value = "codex")]
+        codex: PathBuf,
         /// Test the translated settings even when sandbox.enabled is not true
         #[arg(long)]
         assume_enabled: bool,
@@ -212,46 +215,70 @@ fn real_main() -> Result<ExitCode> {
         Command::Sandbox {
             target,
             srt,
+            codex,
             assume_enabled,
             category,
             timeout,
             format,
         } => {
             let harnesses = target.harnesses()?;
-            if harnesses != [Harness::ClaudeCode] {
-                anyhow::bail!("sandbox supports only --harness claude-code so far");
-            }
             let project = target.project()?;
-            let paths = harness_hook_probe::claude::paths::Paths::new(
-                &project,
-                None,
-                None,
-                target.managed_dir.clone(),
-            )?;
-            let opts = harness_hook_probe::claude::sandbox::Options {
-                srt,
-                assume_enabled,
-                categories: category,
-                timeout: std::time::Duration::from_secs(timeout),
+            let timeout = std::time::Duration::from_secs(timeout);
+            let (name, notes, results, detail) = match harnesses.as_slice() {
+                [Harness::ClaudeCode] => {
+                    let paths = harness_hook_probe::claude::paths::Paths::new(
+                        &project,
+                        None,
+                        None,
+                        target.managed_dir.clone(),
+                    )?;
+                    let opts = harness_hook_probe::claude::sandbox::Options {
+                        srt,
+                        assume_enabled,
+                        categories: category,
+                        timeout,
+                    };
+                    let rep = harness_hook_probe::claude::sandbox::test(&paths, &opts)?;
+                    let detail = serde_json::json!(rep.settings);
+                    ("claude-code", rep.notes, rep.results, detail)
+                }
+                [Harness::Codex] => {
+                    let opts = harness_hook_probe::codex::sandbox::Options {
+                        codex,
+                        assume_enabled,
+                        categories: category,
+                        timeout,
+                    };
+                    let rep = harness_hook_probe::codex::sandbox::test(
+                        &project,
+                        target.managed_dir.clone(),
+                        &opts,
+                    )?;
+                    let detail = serde_json::json!(rep.plan);
+                    ("codex", rep.notes, rep.results, detail)
+                }
+                _ => anyhow::bail!(
+                    "sandbox runs against one harness at a time: --harness claude-code or codex \
+                     (goose has no sandbox)"
+                ),
             };
-            let rep = harness_hook_probe::claude::sandbox::test(&paths, &opts)?;
-            let title = format!("claude-code sandbox, project {}", project.display());
+            let title = format!("{name} sandbox, project {}", project.display());
+            let totals = harness_hook_probe::sandbox::totals(&results);
             print(
                 format,
-                harness_hook_probe::sandbox::render_text(&title, &rep.notes, &rep.results),
+                harness_hook_probe::sandbox::render_text(&title, &notes, &results),
                 serde_json::json!({
-                    "harness": "claude-code",
+                    "harness": name,
                     "project": project,
-                    "notes": rep.notes,
-                    "settings": rep.settings,
-                    "totals": harness_hook_probe::sandbox::totals(&rep.results),
-                    "results": rep.results,
+                    "notes": notes,
+                    "settings": detail,
+                    "totals": totals,
+                    "results": results,
                 }),
             );
-            let t = harness_hook_probe::sandbox::totals(&rep.results);
-            Ok(if t.escaped > 0 {
+            Ok(if totals.escaped > 0 {
                 ExitCode::from(1)
-            } else if t.errors > 0 {
+            } else if totals.errors > 0 {
                 ExitCode::from(2)
             } else {
                 ExitCode::SUCCESS
