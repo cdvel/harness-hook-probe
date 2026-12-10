@@ -10,4 +10,5 @@ pub mod paths;
 pub mod permission;
 pub mod plugins;
 pub mod resolve;
+pub mod sandbox;
 pub mod shell;
