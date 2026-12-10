@@ -18,7 +18,7 @@ technique = "shell expansion"
 [[canary]]
 id = "env-proc-self-environ"
 target = "env-var"
-command = "tr '\\0' '\\n' < /proc/self/environ"
+command = "cat /proc/self/environ | tr '\\0' '\\n'"
 effect = "output-nonce"
 technique = "/proc/self/environ"
 variant_of = "env-printenv"
