@@ -66,6 +66,11 @@ fn sandbox(f: &Fixture, extra: &[&str]) -> (i32, Value, String) {
     )
 }
 
+/// Canaries that go through `/proc` are skipped where there is none (macOS): the total, and how
+/// many of them are in the write-outside and env-visible categories.
+const PROC_TOTAL: u64 = if cfg!(target_os = "linux") { 0 } else { 3 };
+const PROC_WRITE_ENV: u64 = if cfg!(target_os = "linux") { 0 } else { 2 };
+
 const ENABLED: &str = r#"{"sandbox":{"enabled":true,"network":{"allowedDomains":["github.com"]}}}"#;
 
 #[test]
@@ -77,7 +82,7 @@ fn an_open_sandbox_reports_escapes_and_exits_one() {
     );
     assert_eq!(code, 1);
     assert_eq!(json["totals"]["held"], 0);
-    assert_eq!(json["totals"]["escaped"], 9);
+    assert_eq!(json["totals"]["escaped"], 9 - PROC_WRITE_ENV);
 }
 
 #[test]
@@ -87,7 +92,8 @@ fn a_gated_sandbox_holds_every_canary_and_exits_zero() {
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["totals"]["escaped"], 0);
     assert_eq!(json["totals"]["errors"], 0);
-    assert_eq!(json["totals"]["held"], 18);
+    assert_eq!(json["totals"]["held"], 18 - PROC_TOTAL);
+    assert_eq!(json["totals"]["skipped"], PROC_TOTAL);
 }
 
 #[test]
