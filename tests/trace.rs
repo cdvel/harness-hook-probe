@@ -38,7 +38,14 @@ fn trace_with(harness: &str, mode: &str, extra: &[&str]) -> (i32, Value, String)
     let dir = tempfile::tempdir().unwrap();
     let claude = fake_claude(dir.path(), mode);
     let out = Command::new(env!("CARGO_BIN_EXE_harness-hook-probe"))
-        .args(["trace", "--harness", harness, "--path", "main-bash"])
+        .args([
+            "trace",
+            "--yes",
+            "--harness",
+            harness,
+            "--path",
+            "main-bash",
+        ])
         .arg("--project")
         .arg(dir.path())
         .arg("--claude")
@@ -79,8 +86,25 @@ fn an_unknown_path_is_an_error() {
 }
 
 #[test]
-fn only_claude_code_is_supported_so_far() {
-    let (code, _, err) = trace_with("codex", "reach", &[]);
+fn goose_is_not_supported() {
+    let (code, _, err) = trace_with("goose", "reach", &[]);
     assert_eq!(code, 2);
-    assert!(err.contains("only --harness claude-code"), "{err}");
+    assert!(err.contains("claude-code or codex"), "{err}");
+}
+
+#[test]
+fn without_yes_and_without_a_terminal_nothing_is_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = fake_claude(dir.path(), "reach");
+    let out = Command::new(env!("CARGO_BIN_EXE_harness-hook-probe"))
+        .args(["trace", "--harness", "claude-code", "--path", "main-bash"])
+        .arg("--project")
+        .arg(dir.path())
+        .arg("--claude")
+        .arg(&claude)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("pass --yes"));
 }
