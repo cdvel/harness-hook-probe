@@ -23,6 +23,7 @@ pub mod matcher;
 pub mod plugins;
 pub mod sandbox;
 mod sha256;
+pub mod trace;
 pub mod trust;
 
 use crate::harness::DiscoverOptions;
