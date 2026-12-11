@@ -5,11 +5,14 @@
 //! decide. It never fails a call: any error is swallowed and the exit code is always 0, with
 //! nothing on stdout, which every supported harness reads as "no decision".
 
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Longest string kept from a tool input, so a log line stays small.
 const MAX_INPUT_STRING: usize = 300;
@@ -80,6 +83,73 @@ pub fn read_log(log: &Path) -> Vec<Seen> {
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect()
+}
+
+/// What the tracer's log and the session's own output show for one path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "state", content = "reason")]
+pub enum Reach {
+    /// The tracer saw the call.
+    Reached,
+    /// The call happened and no PreToolUse event reached the tracer.
+    NotReached(String),
+    /// The model never made the call, so nothing is known.
+    NotRun(String),
+}
+
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+pub fn nonce() -> Result<String> {
+    use std::fmt::Write as _;
+    let mut buf = [0u8; 6];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .context("reading /dev/urandom")?;
+    let mut s = String::new();
+    for b in buf {
+        let _ = write!(s, "{b:02x}");
+    }
+    Ok(s)
+}
+
+/// Run one headless session and return its stdout, with a wall-clock timeout.
+pub fn spawn(
+    claude: &Path,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<(String, bool)> {
+    let mut child = Command::new(claude)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("starting {}", claude.display()))?;
+    let mut out = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        s
+    });
+    let start = Instant::now();
+    let mut timed_out = false;
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            timed_out = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok((reader.join().unwrap_or_default(), timed_out))
 }
 
 /// The tracer's entry point: read the event from stdin, log it, say nothing.

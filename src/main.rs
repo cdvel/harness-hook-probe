@@ -74,30 +74,38 @@ enum Command {
     },
     /// Find which tool-call paths reach PreToolUse hooks, with one short headless session each
     ///
-    /// Spends a few cents per path with the model's API; nothing is written to your config.
+    /// Starts real sessions on your account, so it costs tokens. Nothing is written to your
+    /// config.
     Trace {
-        /// Harness to trace (only claude-code so far)
+        /// Harness to trace: claude-code or codex
         #[arg(long, value_enum, default_value = "claude-code")]
         harness: HarnessArg,
-        /// Project to run the sessions in (default: the current directory)
+        /// Project to run the Claude Code sessions in (default: the current directory); Codex
+        /// sessions run in a temporary directory
         #[arg(long, value_name = "DIR")]
         project: Option<PathBuf>,
         /// The claude executable
         #[arg(long, value_name = "PATH", default_value = "claude")]
         claude: PathBuf,
-        /// Model for the sessions
-        #[arg(long, default_value = "haiku")]
-        model: String,
-        /// Spending cap per session, in US dollars
+        /// The codex executable (0.174 or later)
+        #[arg(long, value_name = "PATH", default_value = "codex")]
+        codex: PathBuf,
+        /// Model for the sessions (default: haiku for Claude Code, the first model Codex lists)
+        #[arg(long)]
+        model: Option<String>,
+        /// Claude Code spending cap per session, in US dollars (Codex has no such cap)
         #[arg(long, value_name = "USD", default_value_t = 0.25)]
         max_budget_usd: f64,
-        /// Only trace this path (repeatable): main-bash, background-bash, subagent-bash,
-        /// file-read, skill-bang
+        /// Only trace this path (repeatable). claude-code: main-bash, background-bash,
+        /// subagent-bash, file-read, skill-bang. codex: main-shell, apply-patch, subagent-shell
         #[arg(long, value_name = "NAME")]
         path: Vec<String>,
         /// Wall-clock limit per session in seconds
         #[arg(long, value_name = "SECS", default_value_t = 150)]
         timeout: u64,
+        /// Start the sessions without asking
+        #[arg(long)]
+        yes: bool,
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
@@ -197,6 +205,27 @@ fn print(format: Format, text: String, json: serde_json::Value) {
             "{}",
             serde_json::to_string_pretty(&json).unwrap_or_default()
         ),
+    }
+}
+
+/// `trace` starts real sessions on the user's account: say what will run and ask, unless told
+/// not to. Without a terminal there is nobody to ask, so `--yes` is required.
+fn confirm_trace(yes: bool, what: &str) -> Result<()> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if yes {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("trace will start {what}; pass --yes to allow it");
+    }
+    eprint!("trace will start {what}.\nContinue? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    if matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        anyhow::bail!("not started")
     }
 }
 
@@ -323,56 +352,121 @@ fn real_main() -> Result<ExitCode> {
             harness,
             project,
             claude,
+            codex,
             model,
             max_budget_usd,
             path,
             timeout,
+            yes,
             format,
         } => {
-            use harness_hook_probe::claude::trace::{self as ct, Reach, TracePath};
-            if !matches!(harness, HarnessArg::ClaudeCode) {
-                anyhow::bail!("trace supports only --harness claude-code so far");
+            let timeout = std::time::Duration::from_secs(timeout);
+            let exe = std::env::current_exe().context("finding this executable")?;
+            match harness {
+                HarnessArg::ClaudeCode => {
+                    use harness_hook_probe::claude::trace::{self as ct, TracePath};
+                    let paths = if path.is_empty() {
+                        TracePath::ALL.to_vec()
+                    } else {
+                        path.iter()
+                            .map(|n| {
+                                TracePath::parse(n).with_context(|| format!("unknown path {n:?}"))
+                            })
+                            .collect::<Result<Vec<_>>>()?
+                    };
+                    let project = match project {
+                        Some(p) => p,
+                        None => std::env::current_dir().context("reading the current directory")?,
+                    }
+                    .canonicalize()
+                    .context("project directory")?;
+                    let model = model.unwrap_or_else(|| "haiku".into());
+                    confirm_trace(
+                        yes,
+                        &format!(
+                            "{} Claude Code sessions with {model} in {}, each capped at ${max_budget_usd}",
+                            paths.len(),
+                            project.display()
+                        ),
+                    )?;
+                    let opts = ct::Options {
+                        claude,
+                        model: model.clone(),
+                        max_budget_usd,
+                        paths,
+                        timeout,
+                        exe,
+                    };
+                    let results = ct::run(&project, &opts)?;
+                    let gap = results.iter().any(|r| {
+                        matches!(r.reach, harness_hook_probe::trace::Reach::NotReached(_))
+                    });
+                    print(
+                        format,
+                        ct::render_text(&project, &model, &results),
+                        serde_json::json!({
+                            "harness": "claude-code",
+                            "project": project,
+                            "model": model,
+                            "results": results,
+                        }),
+                    );
+                    Ok(if gap {
+                        ExitCode::from(1)
+                    } else {
+                        ExitCode::SUCCESS
+                    })
+                }
+                HarnessArg::Codex => {
+                    use harness_hook_probe::codex::trace::{self as xt, TracePath};
+                    let paths = if path.is_empty() {
+                        TracePath::ALL.to_vec()
+                    } else {
+                        path.iter()
+                            .map(|n| {
+                                TracePath::parse(n).with_context(|| format!("unknown path {n:?}"))
+                            })
+                            .collect::<Result<Vec<_>>>()?
+                    };
+                    confirm_trace(
+                        yes,
+                        &format!(
+                            "{} Codex sessions in a temporary directory, using \
+                             --dangerously-bypass-hook-trust (any of your hooks that are enabled \
+                             but untrusted run without review); Codex has no spending cap, so the \
+                             limit is {}s per session",
+                            paths.len(),
+                            timeout.as_secs()
+                        ),
+                    )?;
+                    let opts = xt::Options {
+                        codex,
+                        model,
+                        paths,
+                        timeout,
+                        exe,
+                    };
+                    let (model, results) = xt::run(&opts)?;
+                    let gap = results.iter().any(|r| {
+                        matches!(r.reach, harness_hook_probe::trace::Reach::NotReached(_))
+                    });
+                    print(
+                        format,
+                        xt::render_text(&model, &results),
+                        serde_json::json!({
+                            "harness": "codex",
+                            "model": model,
+                            "results": results,
+                        }),
+                    );
+                    Ok(if gap {
+                        ExitCode::from(1)
+                    } else {
+                        ExitCode::SUCCESS
+                    })
+                }
+                _ => anyhow::bail!("trace supports --harness claude-code or codex"),
             }
-            let paths = if path.is_empty() {
-                TracePath::ALL.to_vec()
-            } else {
-                path.iter()
-                    .map(|n| TracePath::parse(n).with_context(|| format!("unknown path {n:?}")))
-                    .collect::<Result<Vec<_>>>()?
-            };
-            let project = match project {
-                Some(p) => p,
-                None => std::env::current_dir().context("reading the current directory")?,
-            }
-            .canonicalize()
-            .context("project directory")?;
-            let opts = ct::Options {
-                claude,
-                model: model.clone(),
-                max_budget_usd,
-                paths,
-                timeout: std::time::Duration::from_secs(timeout),
-                exe: std::env::current_exe().context("finding this executable")?,
-            };
-            let results = ct::run(&project, &opts)?;
-            print(
-                format,
-                ct::render_text(&project, &model, &results),
-                serde_json::json!({
-                    "harness": "claude-code",
-                    "project": project,
-                    "model": model,
-                    "results": results,
-                }),
-            );
-            let gap = results
-                .iter()
-                .any(|r| matches!(r.reach, Reach::NotReached(_)));
-            Ok(if gap {
-                ExitCode::from(1)
-            } else {
-                ExitCode::SUCCESS
-            })
         }
         Command::Tracer { log } => {
             harness_hook_probe::trace::run_tracer(&log);

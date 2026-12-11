@@ -12,15 +12,14 @@
 //! (responses minus the tracer's own); a hook that blocks shows up in the matching tool result
 //! as `PreToolUse:<Tool> hook error: [<command>]: <reason>`.
 
-use crate::trace::{Seen, read_log};
+pub use crate::trace::Reach;
+use crate::trace::{Seen, nonce, read_log, shell_quote, spawn};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A tool-call path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -214,17 +213,6 @@ fn parse_block(body: &str) -> Option<(String, String, String)> {
     ))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "state", content = "reason")]
-pub enum Reach {
-    /// The tracer saw the call.
-    Reached,
-    /// The call happened and no PreToolUse event reached the tracer.
-    NotReached(String),
-    /// The model never made the call, so nothing is known.
-    NotRun(String),
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct PathResult {
     pub path: TracePath,
@@ -314,10 +302,6 @@ pub struct Invocation {
     pub args: Vec<String>,
 }
 
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 /// Build the arguments of one session. `work` holds the tracer settings, the plugin and the
 /// fixture file; `log` is where the tracer writes.
 pub fn invocation(
@@ -399,52 +383,6 @@ fn prepare(work: &Path, nonce: &str, log: &Path, exe: &Path) -> Result<()> {
         ),
     )?;
     Ok(())
-}
-
-fn nonce() -> Result<String> {
-    use std::fmt::Write as _;
-    let mut buf = [0u8; 6];
-    fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .context("reading /dev/urandom")?;
-    let mut s = String::new();
-    for b in buf {
-        let _ = write!(s, "{b:02x}");
-    }
-    Ok(s)
-}
-
-/// Run one headless session and return its stdout, with a wall-clock timeout.
-fn spawn(claude: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<(String, bool)> {
-    let mut child = Command::new(claude)
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("starting {}", claude.display()))?;
-    let mut out = child.stdout.take().expect("piped");
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        s
-    });
-    let start = Instant::now();
-    let mut timed_out = false;
-    loop {
-        if child.try_wait()?.is_some() {
-            break;
-        }
-        if start.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            timed_out = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Ok((reader.join().unwrap_or_default(), timed_out))
 }
 
 /// Run a session per path in `project` and judge each.
