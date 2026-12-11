@@ -168,6 +168,12 @@ pub fn judge(path: TracePath, nonce: &str, session: &Session, seen: &[Seen]) -> 
         Reach::Reached
     } else if called {
         Reach::NotReached("the call happened and no PreToolUse event reached the tracer".into())
+    } else if path == TracePath::SubagentShell
+        && session.commands.iter().any(|c| c.contains(&marker))
+    {
+        Reach::NotRun(
+            "the model ran the command itself instead of spawning a subagent; try --model".into(),
+        )
     } else if let Some(e) = session.errors.first() {
         Reach::NotRun(format!("the session reported an error: {e}"))
     } else {
@@ -370,6 +376,21 @@ mod tests {
         };
         let r = judge(TracePath::MainShell, "ab12", &with_error, &[]);
         assert!(matches!(&r.reach, Reach::NotRun(w) if w.contains("model not supported")));
+    }
+
+    #[test]
+    fn a_model_that_skips_the_subagent_is_not_a_gap() {
+        let s = Session {
+            commands: vec!["bash -lc 'echo hhp-trace-n'".into()],
+            ..Session::default()
+        };
+        let log = [seen("Bash", json!({"command": "echo hhp-trace-n"}), None)];
+        let r = judge(TracePath::SubagentShell, "n", &s, &log);
+        assert!(
+            matches!(&r.reach, Reach::NotRun(w) if w.contains("instead of spawning")),
+            "{:?}",
+            r.reach
+        );
     }
 
     #[test]
