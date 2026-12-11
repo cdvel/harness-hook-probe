@@ -21,6 +21,7 @@ pub mod event;
 pub mod layers;
 pub mod matcher;
 pub mod plugins;
+pub mod sandbox;
 mod sha256;
 pub mod trust;
 

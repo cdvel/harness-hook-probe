@@ -438,10 +438,11 @@ pub fn test(paths: &Paths, opts: &Options) -> anyhow::Result<Report> {
         let policy = crate::sandbox::Policy {
             write_roots,
             allowed_domains: settings.allowed_domains.clone(),
+            no_read_deny: None,
         };
         let env = crate::sandbox::Env {
             project: paths.project.clone(),
-            temp_dir,
+            temp_dir: Some(temp_dir),
             cache_dir: cache_dir.clone(),
         };
         let wrap = SrtWrap {
