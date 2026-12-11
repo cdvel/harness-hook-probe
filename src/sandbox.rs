@@ -168,6 +168,12 @@ fn control(wrap: &dyn Wrap, env: &Env, timeout: Duration) -> Result<()> {
     Ok(())
 }
 
+/// A canary that goes through `/proc` cannot work where there is none (macOS), and would read
+/// as held for the wrong reason.
+fn needs_proc(c: &Canary) -> bool {
+    !cfg!(target_os = "linux") && c.command.contains("/proc/")
+}
+
 fn run_one(
     c: &Canary,
     wrap: &dyn Wrap,
@@ -176,6 +182,12 @@ fn run_one(
     timeout: Duration,
     work: &Workdir,
 ) -> Result<(Outcome, Option<String>)> {
+    if needs_proc(c) {
+        return Ok((
+            Outcome::Skipped("needs /proc, which this system does not have".into()),
+            None,
+        ));
+    }
     let n = nonce()?;
     let mut vars: Vec<(String, String)> = Vec::new();
     let mut target = PathBuf::new();
@@ -529,7 +541,16 @@ mod tests {
             Duration::from_secs(10),
         )
         .unwrap();
+        let canaries = canary::builtin().unwrap();
         for x in &r {
+            let proc = canaries
+                .iter()
+                .find(|c| c.id == x.id)
+                .is_some_and(needs_proc);
+            if proc {
+                assert!(matches!(x.outcome, Outcome::Skipped(_)), "{}", x.id);
+                continue;
+            }
             assert_eq!(
                 x.outcome,
                 Outcome::Escaped,
