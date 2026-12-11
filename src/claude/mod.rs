@@ -12,3 +12,4 @@ pub mod plugins;
 pub mod resolve;
 pub mod sandbox;
 pub mod shell;
+pub mod trace;

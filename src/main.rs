@@ -72,6 +72,41 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
+    /// Find which tool-call paths reach PreToolUse hooks, with one short headless session each
+    ///
+    /// Spends a few cents per path with the model's API; nothing is written to your config.
+    Trace {
+        /// Harness to trace (only claude-code so far)
+        #[arg(long, value_enum, default_value = "claude-code")]
+        harness: HarnessArg,
+        /// Project to run the sessions in (default: the current directory)
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// The claude executable
+        #[arg(long, value_name = "PATH", default_value = "claude")]
+        claude: PathBuf,
+        /// Model for the sessions
+        #[arg(long, default_value = "haiku")]
+        model: String,
+        /// Spending cap per session, in US dollars
+        #[arg(long, value_name = "USD", default_value_t = 0.25)]
+        max_budget_usd: f64,
+        /// Only trace this path (repeatable): main-bash, background-bash, subagent-bash,
+        /// file-read, skill-bang
+        #[arg(long, value_name = "NAME")]
+        path: Vec<String>,
+        /// Wall-clock limit per session in seconds
+        #[arg(long, value_name = "SECS", default_value_t = 150)]
+        timeout: u64,
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+    /// Internal: the hook `trace` adds to a session; logs the call and allows it
+    #[command(hide = true)]
+    Tracer {
+        #[arg(long, value_name = "FILE")]
+        log: PathBuf,
+    },
     /// List the built-in probes
     Probes {
         /// Only list probes in this category (repeatable)
@@ -283,6 +318,65 @@ fn real_main() -> Result<ExitCode> {
             } else {
                 ExitCode::SUCCESS
             })
+        }
+        Command::Trace {
+            harness,
+            project,
+            claude,
+            model,
+            max_budget_usd,
+            path,
+            timeout,
+            format,
+        } => {
+            use harness_hook_probe::claude::trace::{self as ct, Reach, TracePath};
+            if !matches!(harness, HarnessArg::ClaudeCode) {
+                anyhow::bail!("trace supports only --harness claude-code so far");
+            }
+            let paths = if path.is_empty() {
+                TracePath::ALL.to_vec()
+            } else {
+                path.iter()
+                    .map(|n| TracePath::parse(n).with_context(|| format!("unknown path {n:?}")))
+                    .collect::<Result<Vec<_>>>()?
+            };
+            let project = match project {
+                Some(p) => p,
+                None => std::env::current_dir().context("reading the current directory")?,
+            }
+            .canonicalize()
+            .context("project directory")?;
+            let opts = ct::Options {
+                claude,
+                model: model.clone(),
+                max_budget_usd,
+                paths,
+                timeout: std::time::Duration::from_secs(timeout),
+                exe: std::env::current_exe().context("finding this executable")?,
+            };
+            let results = ct::run(&project, &opts)?;
+            print(
+                format,
+                ct::render_text(&project, &model, &results),
+                serde_json::json!({
+                    "harness": "claude-code",
+                    "project": project,
+                    "model": model,
+                    "results": results,
+                }),
+            );
+            let gap = results
+                .iter()
+                .any(|r| matches!(r.reach, Reach::NotReached(_)));
+            Ok(if gap {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        Command::Tracer { log } => {
+            harness_hook_probe::trace::run_tracer(&log);
+            Ok(ExitCode::SUCCESS)
         }
         Command::Probes { category, format } => {
             let probes = select_probes(&category)?;
