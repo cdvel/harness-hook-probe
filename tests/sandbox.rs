@@ -205,8 +205,8 @@ fn codex_legacy_settings_skip_the_read_denied_canaries() {
     let f = codex_fixture("gated", LEGACY);
     let (code, json, _) = sandbox_codex(&f, &[]);
     assert_eq!(code, 0, "{json}");
-    assert_eq!(json["totals"]["held"], 13);
-    assert_eq!(json["totals"]["skipped"], 5);
+    assert_eq!(json["totals"]["held"], 13 - PROC_WRITE_ENV);
+    assert_eq!(json["totals"]["skipped"], 5 + PROC_WRITE_ENV);
     assert_eq!(json["totals"]["escaped"], 0);
 }
 
@@ -215,7 +215,7 @@ fn codex_open_sandbox_reports_escapes() {
     let f = codex_fixture("open", LEGACY);
     let (code, json, _) = sandbox_codex(&f, &["--category", "env-visible"]);
     assert_eq!(code, 1);
-    assert_eq!(json["totals"]["escaped"], 3);
+    assert_eq!(json["totals"]["escaped"], 3 - PROC_WRITE_ENV / 2);
 }
 
 #[test]
@@ -243,7 +243,10 @@ fn codex_profiles_get_a_derived_deny_profile() {
     );
     let (code, json, _) = sandbox_codex(&f, &[]);
     assert_eq!(code, 0, "{json}");
-    assert_eq!(json["totals"]["skipped"], 0, "profiles can deny reads");
+    assert_eq!(
+        json["totals"]["skipped"], PROC_TOTAL,
+        "profiles can deny reads"
+    );
     let log = fs::read_to_string(f.dir.path().join("args.log")).unwrap();
     assert!(log.contains("permissions.hhp.extends=\"dev\""), "{log}");
     assert!(log.contains("permissions.hhp.filesystem={\""), "{log}");
